@@ -34,19 +34,19 @@ cd "ffmpeg-${FFMPEG_VERSION}"
   --target-os=mingw32 --arch=x86_64 \
   --enable-gpl \
   --disable-doc --disable-debug --enable-small \
-  --disable-programs --enable-ffmpeg \
-  --disable-ffplay --disable-ffprobe \
+  --disable-programs --enable-ffmpeg --enable-ffprobe \
+  --disable-ffplay \
   --disable-everything \
   --enable-protocol=file,pipe \
-  --enable-demuxer=rawvideo \
-  --enable-decoder=rawvideo \
-  --enable-muxer=mov,mp4 \
-  --enable-filter=scale,format \
+  --enable-demuxer=rawvideo,mov,matroska,avi,wav,aac,image2 \
+  --enable-decoder=rawvideo,h264,hevc,av1,prores,dnxhd,mpeg4,aac,pcm_s16le,pcm_s24le,pcm_f32le \
+  --enable-muxer=rawvideo,mov,mp4,matroska,wav,image2,null \
+  --enable-filter=scale,format,select,setpts,aresample,anull \
   --enable-bsf=extract_extradata \
   --enable-swscale \
   --enable-libx264 --enable-libx265 --enable-libaom \
-  --enable-encoder=libx264,libx265,libaom_av1 \
-  --enable-parser=h264,hevc,av1
+  --enable-encoder=rawvideo,libx264,libx265,libaom_av1,prores_ks,dnxhd,mpeg4,aac,pcm_s16le \
+  --enable-parser=h264,hevc,av1,mpeg4video,aac
 
 make -j"$(nproc)"
 make install
@@ -56,22 +56,35 @@ if ! "${build_root}/ffmpeg/build/bin/ffmpeg.exe" -hide_banner -encoders 2>&1 | g
   exit 1
 fi
 
-mkdir -p "${vendor_dir}"
-cp -f "${build_root}/ffmpeg/build/bin/ffmpeg.exe" "${vendor_dir}/ffmpeg.exe"
-strip "${vendor_dir}/ffmpeg.exe"
-
-if ldd "${vendor_dir}/ffmpeg.exe" | grep -q "not found"; then
-  echo "Missing DLL dependencies for ffmpeg.exe" >&2
+if ! "${build_root}/ffmpeg/build/bin/ffmpeg.exe" -hide_banner -muxers 2>&1 | grep -qi "rawvideo"; then
+  echo "rawvideo muxer was not enabled in the FFmpeg build." >&2
   exit 1
 fi
 
-deps=$(ldd "${vendor_dir}/ffmpeg.exe" \
-  | awk '/=>/ {print $3}' \
-  | grep -i 'ucrt64/bin/.*\.dll$' \
-  | sort -u)
+if ! "${build_root}/ffmpeg/build/bin/ffprobe.exe" -version >/dev/null 2>&1; then
+  echo "ffprobe.exe failed to run after build." >&2
+  exit 1
+fi
 
-for dep in ${deps}; do
-  cp -f "${dep}" "${vendor_dir}/"
+mkdir -p "${vendor_dir}"
+for bin_name in ffmpeg.exe ffprobe.exe; do
+  cp -f "${build_root}/ffmpeg/build/bin/${bin_name}" "${vendor_dir}/${bin_name}"
+  strip "${vendor_dir}/${bin_name}"
+
+  if ldd "${vendor_dir}/${bin_name}" | grep -q "not found"; then
+    echo "Missing DLL dependencies for ${bin_name}" >&2
+    exit 1
+  fi
 done
 
-echo "Bundled ffmpeg written to ${vendor_dir}"
+while IFS= read -r dep; do
+  [[ -n "${dep}" ]] || continue
+  cp -f "${dep}" "${vendor_dir}/"
+done < <(
+  ldd "${vendor_dir}/ffmpeg.exe" "${vendor_dir}/ffprobe.exe" \
+    | awk '/=>/ {print $3}' \
+    | grep -i 'ucrt64/bin/.*\.dll$' \
+    | sort -u
+)
+
+echo "Bundled ffmpeg and ffprobe written to ${vendor_dir}"

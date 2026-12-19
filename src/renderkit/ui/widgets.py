@@ -66,10 +66,10 @@ _QT_NON_MODAL = qt_enum("WindowModality", "NonModal")
 def _preview_label_stylesheet(color: str = _PREVIEW_LABEL_COLOR) -> str:
     return f"""
             QLabel {{
-                background-color: #2b2b2b;
+                background-color: #121215;
                 color: {color};
-                border: 1px solid #444;
-                border-radius: 4px;
+                border: 1px solid #27272b;
+                border-radius: 6px;
             }}
         """
 
@@ -266,8 +266,8 @@ class FullscreenPreviewWindow(QWidget):
         self.footer.setObjectName("FullscreenFooter")
         self.footer.setStyleSheet("""
             #FullscreenFooter {
-                background-color: #2b2b2b;
-                border-top: 1px solid #444;
+                background-color: #161619;
+                border-top: 1px solid #27272b;
             }
         """)
         footer_layout = QHBoxLayout(self.footer)
@@ -447,6 +447,7 @@ class PreviewWidget(QWidget):
 
         self.preview_label = QLabel("No preview")
         self.preview_label.setAlignment(_QT_ALIGN_CENTER)
+        self.preview_label.setWordWrap(True)
         self.preview_label.setMinimumSize(240, 180)
         self.preview_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._set_preview_label_style()
@@ -455,21 +456,11 @@ class PreviewWidget(QWidget):
 
         # Floating expand button
         self.expand_btn = QPushButton(self.container)
+        self.expand_btn.setObjectName("PreviewExpandButton")
         self.expand_btn.setIcon(icon_manager.get_icon("scan"))
         self.expand_btn.setFixedSize(30, 30)
         self.expand_btn.setToolTip("Fullscreen Preview")
         self.expand_btn.setCursor(_QT_POINTING_HAND_CURSOR)
-        self.expand_btn.setStyleSheet("""
-            QPushButton {
-                background-color: rgba(45, 45, 45, 0.7);
-                border: 1px solid #555;
-                border-radius: 4px;
-            }
-            QPushButton:hover {
-                background-color: rgba(60, 60, 60, 0.9);
-                border-color: #0078d4;
-            }
-        """)
         self.expand_btn.clicked.connect(self._open_fullscreen)
         self.expand_btn.hide()
 

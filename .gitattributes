@@ -2,3 +2,6 @@
 src/renderkit/data/ocio/config.ocio text eol=lf
 src/renderkit/data/ocio/luts/*.spi1d text eol=lf
 src/renderkit/data/ocio/luts/*.spi3d text eol=lf
+
+# Shell launchers must retain Unix line endings when packaged from a Windows checkout.
+scripts/*.sh text eol=lf
