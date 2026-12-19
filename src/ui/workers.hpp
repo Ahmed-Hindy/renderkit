@@ -2,11 +2,13 @@
 #include "core/config.hpp"
 #include "core/sequence.hpp"
 #include "io/file_info.hpp"
+#include "processing/color_space.hpp"
 #include "processing/frame_pipeline.hpp"
 #include <QImage>
 #include <QThread>
 #include <atomic>
 #include <filesystem>
+#include <optional>
 
 namespace rk {
 class ConversionWorker : public QThread {
@@ -34,7 +36,16 @@ class ConversionWorker : public QThread {
 class PreviewWorker : public QThread {
     Q_OBJECT
   public:
+    struct Request {
+        FramePreparationOptions options;
+        OcioTransformOptions ocio_options;
+        std::optional<WatermarkConfig> watermark;
+        std::optional<SlateConfig> slate;
+        bool preview_slate = false;
+    };
+
     explicit PreviewWorker(FramePreparationOptions options, QObject *parent = nullptr);
+    explicit PreviewWorker(Request request, QObject *parent = nullptr);
   signals:
     void preview_ready(const QImage &image);
     void preview_failed(const QString &message);
@@ -43,7 +54,7 @@ class PreviewWorker : public QThread {
     void run() override;
 
   private:
-    FramePreparationOptions options_;
+    Request request_;
 };
 class FileInfoWorker : public QThread {
     Q_OBJECT

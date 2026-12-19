@@ -7,7 +7,10 @@
 #include <OpenImageIO/imageio.h>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <mutex>
 #include <set>
 
 namespace rk {
@@ -130,10 +133,84 @@ std::unique_ptr<OIIO::ImageInput> open_image(const std::filesystem::path &path) 
                              OIIO::geterror());
     return input;
 }
-} // namespace
-FileInfo OIIOReader::get_file_info(const std::filesystem::path &path) const {
-    auto input = open_image(path);
-    const auto first = input->spec();
+
+struct FileStamp {
+    std::int64_t mtime_ns = 0;
+    std::uintmax_t file_size = 0;
+    bool valid = false;
+
+    bool operator==(const FileStamp &other) const = default;
+};
+
+FileStamp read_file_stamp(const std::filesystem::path &path) {
+    std::error_code ec;
+    const auto ftime = std::filesystem::last_write_time(path, ec);
+    if (ec)
+        return {};
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec)
+        return {};
+    const auto ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(ftime.time_since_epoch()).count();
+    return {ns, size, true};
+}
+
+struct CachedFileInfo {
+    FileStamp stamp;
+    FileInfo info;
+};
+
+struct CachedLayerMap {
+    FileStamp stamp;
+    LayerMap layers;
+};
+
+struct ReaderCacheState {
+    static constexpr std::size_t kMaxEntries = 8192;
+    std::mutex mutex;
+    std::unordered_map<std::string, CachedFileInfo> file_info;
+    std::unordered_map<std::string, CachedLayerMap> layer_maps;
+};
+
+ReaderCacheState &reader_cache() {
+    static ReaderCacheState state;
+    return state;
+}
+
+std::vector<OIIO::ImageSpec> read_subimage_specs(const std::filesystem::path &path,
+                                                 const std::string &utf8) {
+    std::vector<OIIO::ImageSpec> specs;
+    if (auto cache = shared_image_cache()) {
+        const OIIO::ustring uname(utf8);
+        OIIO::ImageSpec spec;
+        for (int index = 0; cache->get_imagespec(uname, spec, index, 0, true); ++index) {
+            if (spec.width <= 0 || spec.height <= 0) {
+                specs.clear();
+                break;
+            }
+            specs.push_back(std::move(spec));
+            spec = OIIO::ImageSpec{};
+            const int expected = specs.front().get_int_attribute("oiio:subimages", 0);
+            if (expected > 0 && static_cast<int>(specs.size()) >= expected)
+                break;
+        }
+        (void)cache->geterror();
+    }
+    if (specs.empty()) {
+        auto input = open_image(path);
+        OIIO::ImageSpec spec;
+        for (int index = 0; input->seek_subimage(index, 0, spec); ++index) {
+            specs.push_back(std::move(spec));
+            spec = OIIO::ImageSpec{};
+        }
+        if (specs.empty())
+            throw ImageReadError("Could not read image specification: " + utf8);
+    }
+    return specs;
+}
+
+FileInfo build_file_info(const std::vector<OIIO::ImageSpec> &specs) {
+    const auto &first = specs.front();
     FileInfo info;
     info.width = first.width;
     info.height = first.height;
@@ -161,9 +238,7 @@ FileInfo OIIOReader::get_file_info(const std::filesystem::path &path) const {
     if (!info.color_space)
         info.color_space = fallback_color_space;
     std::set<std::string> layers;
-    int count = 0;
-    OIIO::ImageSpec spec;
-    while (input->seek_subimage(count, 0, spec)) {
+    for (const auto &spec : specs) {
         auto part = trim(spec.get_string_attribute("name"));
         if (!part.empty())
             layers.insert(default_part(part) ? "RGBA" : part);
@@ -174,21 +249,20 @@ FileInfo OIIOReader::get_file_info(const std::filesystem::path &path) const {
             else if (part.empty() || default_part(part))
                 layers.insert("RGBA");
         }
-        ++count;
     }
-    info.subimages = count;
+    info.subimages = static_cast<int>(specs.size());
     info.layers.assign(layers.begin(), layers.end());
     const auto rgba = std::find(info.layers.begin(), info.layers.end(), "RGBA");
     if (rgba != info.layers.end())
         std::rotate(info.layers.begin(), rgba, rgba + 1);
     return info;
 }
-LayerMap OIIOReader::get_layer_map(const std::filesystem::path &path) const {
-    auto input = open_image(path);
+
+LayerMap build_layer_map(const std::vector<OIIO::ImageSpec> &specs) {
     LayerMap result;
     std::optional<LayerMapEntry> default_entry;
-    OIIO::ImageSpec spec;
-    for (int index = 0; input->seek_subimage(index, 0, spec); ++index) {
+    for (int index = 0; index < static_cast<int>(specs.size()); ++index) {
+        const auto &spec = specs[index];
         const auto part = trim(spec.get_string_attribute("name"));
         if (!part.empty() && !default_part(part))
             result.try_emplace(part, LayerMapEntry{index, {}});
@@ -212,6 +286,80 @@ LayerMap OIIOReader::get_layer_map(const std::filesystem::path &path) const {
         result.try_emplace("RGBA", *default_entry);
     return result;
 }
+} // namespace
+
+FileInfo OIIOReader::get_file_info(const std::filesystem::path &path) const {
+    const std::string utf8 = path_to_utf8(path);
+    const FileStamp stamp = read_file_stamp(path);
+    bool stale_oiio = false;
+    if (stamp.valid) {
+        auto &cache = reader_cache();
+        std::lock_guard lock(cache.mutex);
+        if (const auto it = cache.file_info.find(utf8); it != cache.file_info.end()) {
+            if (it->second.stamp == stamp)
+                return it->second.info;
+            cache.file_info.erase(it);
+            cache.layer_maps.erase(utf8);
+            stale_oiio = true;
+        }
+    }
+    if (stale_oiio) {
+        if (auto ic = shared_image_cache())
+            ic->invalidate(OIIO::ustring(utf8), true);
+    }
+
+    const auto specs = read_subimage_specs(path, utf8);
+    FileInfo info = build_file_info(specs);
+    if (stamp.valid) {
+        LayerMap layer_map = build_layer_map(specs);
+        auto &cache = reader_cache();
+        std::lock_guard lock(cache.mutex);
+        if (cache.file_info.size() >= ReaderCacheState::kMaxEntries)
+            cache.file_info.clear();
+        if (cache.layer_maps.size() >= ReaderCacheState::kMaxEntries)
+            cache.layer_maps.clear();
+        cache.file_info.insert_or_assign(utf8, CachedFileInfo{stamp, info});
+        cache.layer_maps.insert_or_assign(utf8, CachedLayerMap{stamp, std::move(layer_map)});
+    }
+    return info;
+}
+
+LayerMap OIIOReader::get_layer_map(const std::filesystem::path &path) const {
+    const std::string utf8 = path_to_utf8(path);
+    const FileStamp stamp = read_file_stamp(path);
+    bool stale_oiio = false;
+    if (stamp.valid) {
+        auto &cache = reader_cache();
+        std::lock_guard lock(cache.mutex);
+        if (const auto it = cache.layer_maps.find(utf8); it != cache.layer_maps.end()) {
+            if (it->second.stamp == stamp)
+                return it->second.layers;
+            cache.layer_maps.erase(it);
+            cache.file_info.erase(utf8);
+            stale_oiio = true;
+        }
+    }
+    if (stale_oiio) {
+        if (auto ic = shared_image_cache())
+            ic->invalidate(OIIO::ustring(utf8), true);
+    }
+
+    const auto specs = read_subimage_specs(path, utf8);
+    LayerMap result = build_layer_map(specs);
+    if (stamp.valid) {
+        FileInfo info = build_file_info(specs);
+        auto &cache = reader_cache();
+        std::lock_guard lock(cache.mutex);
+        if (cache.file_info.size() >= ReaderCacheState::kMaxEntries)
+            cache.file_info.clear();
+        if (cache.layer_maps.size() >= ReaderCacheState::kMaxEntries)
+            cache.layer_maps.clear();
+        cache.file_info.insert_or_assign(utf8, CachedFileInfo{stamp, std::move(info)});
+        cache.layer_maps.insert_or_assign(utf8, CachedLayerMap{stamp, result});
+    }
+    return result;
+}
+
 OIIO::ImageBuf OIIOReader::read_subimagebuf(const std::filesystem::path &path,
                                             int subimage_index) const {
     OIIO::ImageBuf buffer(path_to_utf8(path), subimage_index, 0, shared_image_cache());
@@ -220,6 +368,7 @@ OIIO::ImageBuf OIIOReader::read_subimagebuf(const std::filesystem::path &path,
                              buffer.geterror());
     return buffer;
 }
+
 OIIO::ImageBuf OIIOReader::read_imagebuf(const std::filesystem::path &path,
                                          const std::optional<std::string> &layer) const {
     auto layers = get_layer_map(path);
@@ -238,7 +387,19 @@ OIIO::ImageBuf OIIOReader::read_imagebuf(const std::filesystem::path &path,
         throw ImageReadError("Could not extract layer: " + result.geterror());
     return result;
 }
+
 std::optional<double> OIIOReader::get_metadata_fps(const std::filesystem::path &path) const {
     return get_file_info(path).fps;
+}
+
+void OIIOReader::clear_caches() {
+    {
+        auto &cache = reader_cache();
+        std::lock_guard lock(cache.mutex);
+        cache.file_info.clear();
+        cache.layer_maps.clear();
+    }
+    if (auto ic = shared_image_cache())
+        ic->invalidate_all(true);
 }
 } // namespace rk

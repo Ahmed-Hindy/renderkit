@@ -16,4 +16,10 @@ inline constexpr std::array<std::string_view, 4> kOcioOutputCandidates = {
 inline constexpr std::array<std::string_view, 7> kOiioSupportedExtensions = {
     "exr", "png", "jpg", "jpeg", "tif", "tiff", "dpx"};
 inline constexpr std::array<std::string_view, 2> kSupportedVideoExtensions = {"mp4", "mov"};
+inline constexpr std::array<std::string_view, 6> kSupportedInputVideoExtensions = {
+    "mp4", "mov", "mkv", "avi", "webm", "mxf"};
+inline constexpr std::array<std::string_view, 6> kValidBurninZones = {
+    "top_left", "top_center", "top_right", "bottom_left", "bottom_center", "bottom_right"};
+inline constexpr std::array<std::string_view, 10> kValidExrCompressions = {
+    "none", "rle", "zip", "zips", "piz", "pxr24", "b44", "b44a", "dwaa", "dwab"};
 } // namespace rk::constants

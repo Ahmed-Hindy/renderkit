@@ -22,11 +22,27 @@ struct BurnInElement {
     int font_size = 24;
     std::array<float, 3> color = {1, 1, 1};
     std::string alignment = "left";
+    std::optional<std::string> zone;
+    void validate() const;
 };
 struct BurnInConfig {
     std::vector<BurnInElement> elements;
     bool use_background = true;
     int background_opacity = 30;
+    void validate() const;
+};
+struct SlateConfig {
+    bool enabled = true;
+    std::string title, show, shot, artist, notes;
+    std::array<float, 4> background_color = {0.06f, 0.06f, 0.08f, 1.0f};
+};
+struct WatermarkConfig {
+    std::string text;
+    int opacity = 25;
+    int font_size = 36;
+    bool tiled = false;
+    int spacing = 240;
+    void validate() const;
 };
 struct ContactSheetConfig {
     int columns = 4;
@@ -83,9 +99,19 @@ struct ConversionConfig {
     std::optional<std::string> layer;
     std::optional<int> start_frame, end_frame;
     std::optional<std::string> explicit_input_color_space;
+    std::optional<std::string> ocio_config_path;
+    std::optional<std::string> ocio_display;
+    std::optional<std::string> ocio_view;
+    std::optional<std::string> ocio_output_space;
+    double exposure = 0.0;
+    double gamma = 1.0;
     std::optional<BurnInConfig> burnin_config;
     bool contact_sheet_mode = false;
     std::optional<ContactSheetConfig> contact_sheet_config;
+    std::optional<SlateConfig> slate_config;
+    std::optional<WatermarkConfig> watermark_config;
+    std::optional<std::string> audio_path;
+    bool copy_audio = true;
     void validate() const;
 };
 class ConversionConfigBuilder {
@@ -112,6 +138,32 @@ class ConversionConfigBuilder {
     }
     ConversionConfigBuilder &with_explicit_input_color_space(std::string value) {
         config_.explicit_input_color_space = std::move(value);
+        return *this;
+    }
+    ConversionConfigBuilder &with_ocio(std::optional<std::string> config_path = {},
+                                       std::optional<std::string> input_space = {},
+                                       std::optional<std::string> display = {},
+                                       std::optional<std::string> view = {},
+                                       std::optional<std::string> output_space = {}) {
+        const bool switch_preset = config_path.has_value() || display.has_value() ||
+                                   view.has_value() || output_space.has_value();
+        if (config_path)
+            config_.ocio_config_path = std::move(config_path);
+        if (input_space)
+            config_.explicit_input_color_space = std::move(input_space);
+        if (display)
+            config_.ocio_display = std::move(display);
+        if (view)
+            config_.ocio_view = std::move(view);
+        if (output_space)
+            config_.ocio_output_space = std::move(output_space);
+        if (switch_preset)
+            config_.color_space_preset = ColorSpacePreset::OcioConversion;
+        return *this;
+    }
+    ConversionConfigBuilder &with_grade(double exposure = 0.0, double gamma = 1.0) {
+        config_.exposure = exposure;
+        config_.gamma = gamma;
         return *this;
     }
     ConversionConfigBuilder &with_resolution(int width, int height) {
@@ -148,6 +200,19 @@ class ConversionConfigBuilder {
                                                 std::optional<ContactSheetConfig> value = {}) {
         config_.contact_sheet_mode = enabled;
         config_.contact_sheet_config = std::move(value);
+        return *this;
+    }
+    ConversionConfigBuilder &with_slate(SlateConfig value) {
+        config_.slate_config = std::move(value);
+        return *this;
+    }
+    ConversionConfigBuilder &with_watermark(std::optional<WatermarkConfig> value) {
+        config_.watermark_config = std::move(value);
+        return *this;
+    }
+    ConversionConfigBuilder &with_audio(std::optional<std::string> path, bool copy = true) {
+        config_.audio_path = std::move(path);
+        config_.copy_audio = copy;
         return *this;
     }
     ConversionConfig build() const {

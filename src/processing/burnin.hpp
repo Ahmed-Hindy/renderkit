@@ -10,6 +10,14 @@ struct BurnInMetadata {
     double fps = 0;
     std::string layer;
     std::string colorspace;
+    std::string shot;
+    std::string show;
+    std::string artist;
+    std::string user;
+    std::string date;
+    std::string resolution;
+    std::string frame_range;
+    std::string timecode;
 };
 std::string format_burnin(const std::string &text, const BurnInMetadata &metadata);
 void apply_burnins(OIIO::ImageBuf &buffer, const BurnInMetadata &metadata,

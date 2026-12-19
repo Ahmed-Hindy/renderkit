@@ -64,6 +64,12 @@ jobs:
           name: RenderKit-native-linux
           path: release-artifacts
 
+      - name: Download macOS package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: RenderKit-native-macos
+          path: release-artifacts
+
       - name: Verify artifacts and generate SHA256SUMS
         shell: bash
         run: |
@@ -77,7 +83,11 @@ jobs:
             echo "Missing or empty RenderKit-linux.zip." >&2
             exit 1
           fi
-          sha256sum RenderKit-windows.zip RenderKit-linux.zip > SHA256SUMS
+          if [[ ! -f "RenderKit-macos.zip" || ! -s "RenderKit-macos.zip" ]]; then
+            echo "Missing or empty RenderKit-macos.zip." >&2
+            exit 1
+          fi
+          sha256sum RenderKit-windows.zip RenderKit-linux.zip RenderKit-macos.zip > SHA256SUMS
 
       - name: Create draft prerelease
         shell: bash
@@ -95,6 +105,7 @@ jobs:
           gh release create "$RELEASE_TAG" \
             RenderKit-windows.zip \
             RenderKit-linux.zip \
+            RenderKit-macos.zip \
             SHA256SUMS \
             --draft \
             --prerelease \

@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/">
+    <file>icons/app-icon.svg</file>
     <file>icons/ban.svg</file>
     <file>icons/check.svg</file>
     <file>icons/circle-alert.svg</file>

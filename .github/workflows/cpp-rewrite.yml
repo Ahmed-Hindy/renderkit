@@ -21,10 +21,10 @@ jobs:
           sudo apt-get install -y clang-format-17
       - name: Check native formatting
         run: |
-          find src/core src/io src/processing src/ui tests/cpp -type f \( -name '*.cpp' -o -name '*.hpp' \) -print0 | xargs -0 clang-format-17 --dry-run --Werror
+          find src/cli src/core src/io src/processing src/ui tests/cpp -type f \( -name '*.cpp' -o -name '*.hpp' \) -print0 | xargs -0 clang-format-17 --dry-run --Werror
           clang-format-17 --dry-run --Werror src/main.cpp
       - name: Check FFmpeg staging script
-        run: shellcheck scripts/stage_portable_ffmpeg.sh scripts/renderkit-linux.sh
+        run: shellcheck scripts/stage_portable_ffmpeg.sh scripts/renderkit-linux.sh scripts/build_ffmpeg_windows_msys2.sh
   native:
     strategy:
       fail-fast: false
@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vendor/ffmpeg/windows
-          key: cpp-ffmpeg-windows-8.0.1-${{ hashFiles('scripts/build_ffmpeg_windows_msys2.sh') }}
+          key: cpp-ffmpeg-windows-8.0.1-v2-${{ hashFiles('scripts/build_ffmpeg_windows_msys2.sh') }}
       - name: Set up MSYS2 for FFmpeg
         if: runner.os == 'Windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
@@ -138,3 +138,62 @@ jobs:
         with:
           name: RenderKit-native-linux
           path: dist/RenderKit-linux.zip
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install macOS build dependencies
+        run: brew install cmake ninja qt@6 openimageio opencolorio spdlog googletest ffmpeg
+      - name: Stage macOS FFmpeg
+        run: bash scripts/stage_portable_ffmpeg.sh
+      - name: Configure Homebrew CMake prefix path
+        run: echo "CMAKE_PREFIX_PATH=$(brew --prefix qt@6):$(brew --prefix)" >> "$GITHUB_ENV"
+      - name: Configure on macOS
+        run: cmake --preset macos
+      - name: Build on macOS
+        run: cmake --build --preset macos --parallel 4
+      - name: Test on macOS
+        run: ctest --preset macos --output-on-failure --timeout 120
+      - name: Stage and check macOS package
+        run: |
+          cmake --install build/cpp-macos --config Release --prefix dist/RenderKit
+          cli_bin="./dist/RenderKit/RenderKit"
+          if [ ! -x "$cli_bin" ] && [ -x "./dist/RenderKit/RenderKit.app/Contents/MacOS/RenderKit" ]; then
+            cli_bin="./dist/RenderKit/RenderKit.app/Contents/MacOS/RenderKit"
+          elif [ ! -x "$cli_bin" ] && [ -x "./dist/RenderKit/bin/RenderKit" ]; then
+            cli_bin="./dist/RenderKit/bin/RenderKit"
+          fi
+          QT_QPA_PLATFORM=offscreen "$cli_bin" --help
+
+          ffmpeg_dir="./dist/RenderKit/ffmpeg"
+          if [ ! -x "$ffmpeg_dir/ffmpeg" ] && [ -x "./dist/RenderKit/RenderKit.app/Contents/MacOS/ffmpeg/ffmpeg" ]; then
+            ffmpeg_dir="./dist/RenderKit/RenderKit.app/Contents/MacOS/ffmpeg"
+          fi
+          "$ffmpeg_dir/ffmpeg" -version
+          encoders="$("$ffmpeg_dir/ffmpeg" -hide_banner -encoders)"
+          for codec in libx264 libx265; do
+            if ! printf '%s\n' "$encoders" | grep -q "$codec"; then
+              echo "Bundled FFmpeg is missing $codec." >&2
+              exit 1
+            fi
+          done
+          if ! printf '%s\n' "$encoders" | grep -Eq 'libaom-av1|libsvtav1'; then
+            echo "Bundled FFmpeg is missing an AV1 encoder (libaom-av1 or libsvtav1)." >&2
+            exit 1
+          fi
+          "$ffmpeg_dir/ffprobe" -version
+          smoke_tmp="$(mktemp -d)"
+          trap 'rm -rf "$smoke_tmp"' EXIT
+          python3 -c 'import sys; sys.stdout.buffer.write(b"\xff\x00\x00" * (16 * 16 * 2))' > "$smoke_tmp/frames.rgb"
+          "$ffmpeg_dir/ffmpeg" -v error -y -f rawvideo -s 16x16 -pix_fmt rgb24 -r 24 -i "$smoke_tmp/frames.rgb" \
+            -frames:v 2 -an -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$smoke_tmp/output.mp4"
+          "$ffmpeg_dir/ffprobe" -v error -show_entries stream=codec_name,width,height -of default=nw=1 "$smoke_tmp/output.mp4"
+          (
+            cd dist
+            zip -qry -y RenderKit-macos.zip RenderKit
+          )
+      - name: Upload macOS package
+        uses: actions/upload-artifact@v4
+        with:
+          name: RenderKit-native-macos
+          path: dist/RenderKit-macos.zip

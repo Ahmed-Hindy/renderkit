@@ -27,6 +27,18 @@ class SequenceReplacementError : public RenderKitError {
   public:
     using RenderKitError::RenderKitError;
 };
+class VideoReadError : public RenderKitError {
+  public:
+    using RenderKitError::RenderKitError;
+};
+class VideoIngestError : public RenderKitError {
+  public:
+    using RenderKitError::RenderKitError;
+};
+class PresetError : public RenderKitError {
+  public:
+    using RenderKitError::RenderKitError;
+};
 class ConfigurationError : public RenderKitError {
   public:
     using RenderKitError::RenderKitError;

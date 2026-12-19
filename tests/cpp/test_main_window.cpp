@@ -454,6 +454,48 @@ int main(int argc, char **argv) try {
             qunsetenv("IMAGEIO_FFMPEG_EXE");
         }
     }
+    {
+        rk::MainWindow window;
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        auto *codec = window.findChild<QComboBox *>("codec_combo");
+        auto *output = window.findChild<QLineEdit *>("output_path_edit");
+        auto *exposure = window.findChild<QDoubleSpinBox *>("exposure_spin");
+        auto *gamma = window.findChild<QDoubleSpinBox *>("gamma_spin");
+        auto *display = window.findChild<QComboBox *>("ocio_display_combo");
+        auto *view = window.findChild<QComboBox *>("ocio_view_combo");
+        auto *zone = window.findChild<QComboBox *>("burnin_zone_combo");
+        auto *slate_enable = window.findChild<QCheckBox *>("slate_enable_check");
+        auto *slate_title = window.findChild<QLineEdit *>("slate_title_edit");
+        auto *wm_enable = window.findChild<QCheckBox *>("watermark_enable_check");
+        auto *wm_text = window.findChild<QLineEdit *>("watermark_text_edit");
+        check(codec && output && exposure && gamma && display && view && zone && slate_enable &&
+              slate_title && wm_enable && wm_text);
+        check(codec->count() == 10);
+        check(display->count() >= 1 && display->itemText(0) == "(Default / Automatic)");
+
+        output->setText(images.filePath("dailies.mp4"));
+        const int prores_idx = codec->findData("prores_422");
+        check(prores_idx >= 0);
+        codec->setCurrentIndex(prores_idx);
+        check(output->text().endsWith(".mov"));
+        codec->setCurrentIndex(0);
+        check(output->text().endsWith(".mp4"));
+
+        const std::filesystem::path presets_dir(RENDERKIT_TEST_PRESETS_DIR);
+        check(window.apply_preset(presets_dir / "client_review_watermarked.json"));
+        check(slate_enable->isChecked());
+        check(slate_title->text() == "Client Review");
+        check(wm_enable->isChecked());
+        check(wm_text->text().contains("CONFIDENTIAL"));
+
+        const auto saved_preset =
+            std::filesystem::path(images.filePath("ui_saved_preset.json").toStdString());
+        exposure->setValue(0.5);
+        gamma->setValue(1.2);
+        check(window.save_preset(saved_preset));
+        check(std::filesystem::is_regular_file(saved_preset));
+        window.close();
+    }
 } catch (const std::exception &error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;

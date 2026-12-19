@@ -4,6 +4,7 @@
 #include "core/exceptions.hpp"
 #include "io/image_reader.hpp"
 #include "scaler.hpp"
+#include "watermark.hpp"
 #include <OpenImageIO/imagebufalgo.h>
 #include <algorithm>
 #include <array>
@@ -44,7 +45,7 @@ PreparedFrameBuffer prepare_frame_buffer(const FramePreparationOptions &options)
             : reader.read_imagebuf(options.frame_path, options.layer);
     if (buffer.nchannels() == 3 || buffer.nchannels() == 4)
         buffer = ColorSpaceConverter(options.preset, options.ocio_config)
-                     .convert_buf(buffer, options.input_space);
+                     .convert_buf(buffer, options.input_space, options.ocio_options);
     else if (buffer.nchannels() > 0) {
         const std::array<int, 3> order{0, 0, 0};
         buffer = OIIO::ImageBufAlgo::channels(buffer, 3, order);
@@ -63,6 +64,15 @@ PreparedFrameBuffer prepare_frame_buffer(const FramePreparationOptions &options)
         buffer = ImageScaler::scale_buf(buffer, width, height);
     const double effective_scale =
         std::min(width / double(source_width), height / double(source_height));
+    if (options.watermark) {
+        WatermarkConfig wm = *options.watermark;
+        if (options.scale_preview_burnins && effective_scale < 1.0) {
+            wm.font_size =
+                std::max(1, static_cast<int>(std::lround(wm.font_size * effective_scale)));
+            wm.spacing = std::max(1, static_cast<int>(std::lround(wm.spacing * effective_scale)));
+        }
+        apply_watermark(buffer, wm, options.metadata);
+    }
     if (options.burnin) {
         if (options.scale_preview_burnins && effective_scale < 1.0) {
             auto scaled_burnin =

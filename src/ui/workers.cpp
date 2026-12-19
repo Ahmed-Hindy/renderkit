@@ -5,6 +5,9 @@
 #include "core/sequence_names.hpp"
 #include "io/image_reader.hpp"
 #include "preview_image.hpp"
+#include "processing/slate.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace rk {
 ConversionWorker::ConversionWorker(ConversionConfig config, std::filesystem::path ocio_config,
@@ -23,11 +26,53 @@ void ConversionWorker::run() {
         emit conversion_failed(QString::fromUtf8(error.what()));
     }
 }
-PreviewWorker::PreviewWorker(FramePreparationOptions options, QObject *parent)
-    : QThread(parent), options_(std::move(options)) {}
+PreviewWorker::PreviewWorker(FramePreparationOptions options, QObject *parent) : QThread(parent) {
+    request_.options = std::move(options);
+}
+PreviewWorker::PreviewWorker(Request request, QObject *parent)
+    : QThread(parent), request_(std::move(request)) {}
 void PreviewWorker::run() {
     try {
-        emit preview_ready(preview_image(prepare_frame_buffer(options_).buffer));
+        FramePreparationOptions options = request_.options;
+        if (request_.ocio_options.display)
+            options.ocio_options.display = request_.ocio_options.display;
+        if (request_.ocio_options.view)
+            options.ocio_options.view = request_.ocio_options.view;
+        if (request_.ocio_options.output_space)
+            options.ocio_options.output_space = request_.ocio_options.output_space;
+        if (request_.ocio_options.exposure != 0.0)
+            options.ocio_options.exposure = request_.ocio_options.exposure;
+        if (request_.ocio_options.gamma != 1.0)
+            options.ocio_options.gamma = request_.ocio_options.gamma;
+        if (request_.watermark)
+            options.watermark = request_.watermark;
+
+        if (request_.preview_slate && request_.slate) {
+            int base_width = 1280;
+            int base_height = 720;
+            if (!options.frame_path.empty()) {
+                try {
+                    const auto info = OIIOReader().get_file_info(options.frame_path);
+                    if (info.width > 0 && info.height > 0) {
+                        base_width = info.width;
+                        base_height = info.height;
+                    }
+                } catch (const std::exception &) {
+                }
+            }
+            const double scale = (std::isfinite(options.output_scale) && options.output_scale > 0.0)
+                                     ? options.output_scale
+                                     : 1.0;
+            const int width = options.output_width.value_or(
+                std::max(1, static_cast<int>(std::lround(base_width * scale))));
+            const int height = options.output_height.value_or(
+                std::max(1, static_cast<int>(std::lround(base_height * scale))));
+            emit preview_ready(preview_image(
+                render_slate_frame(*request_.slate, width, height, options.metadata)));
+            return;
+        }
+
+        emit preview_ready(preview_image(prepare_frame_buffer(options).buffer));
     } catch (const std::exception &error) {
         emit preview_failed(QString::fromUtf8(error.what()));
     }

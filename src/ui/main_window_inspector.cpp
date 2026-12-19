@@ -2,6 +2,7 @@
 
 #include "collapsible_group.hpp"
 #include "core/config.hpp"
+#include "core/constants.hpp"
 #include "core/path_utils.hpp"
 #include "custom_widgets.hpp"
 #include "icon_manager.hpp"
@@ -21,6 +22,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSize>
 #include <QSizePolicy>
 #include <QSlider>
@@ -33,6 +35,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <vector>
 
 namespace rk {
 
@@ -104,41 +107,22 @@ QString format_quality_label(int value) {
     return QString::number(value);
 }
 
-void populate_color_space_combo(QComboBox *combo, const std::filesystem::path &ocio) {
-    OIIO::ColorConfig config(path_to_utf8(ocio));
-    if (config.has_error())
-        return;
-    for (const auto &space : config.getColorSpaceNames()) {
-        if (QString::fromStdString(space).compare("Utility - Linear - sRGB", Qt::CaseInsensitive) ==
-            0) {
-            combo->addItem(QString::fromStdString(space),
-                           static_cast<int>(ColorSpacePreset::OcioConversion));
-            combo->setItemData(combo->count() - 1, QString::fromStdString(space), Qt::UserRole + 1);
-            combo->setItemData(combo->count() - 1, QString::fromStdString(space), Qt::UserRole + 3);
-            break;
-        }
-    }
-    auto roles = config.getRoles();
-    std::sort(roles.begin(), roles.end());
-    for (const auto &role : roles) {
-        const char *space = config.getColorSpaceNameByRole(role);
-        if (!space || !*space)
-            continue;
-        combo->addItem(QString::fromStdString(role) + " (" + QString::fromUtf8(space) + ")",
-                       static_cast<int>(ColorSpacePreset::OcioConversion));
-        combo->setItemData(combo->count() - 1, QString::fromStdString(role), Qt::UserRole + 1);
-        combo->setItemData(combo->count() - 1, QString::fromUtf8(space), Qt::UserRole + 3);
-    }
-}
 void populate_codecs(QComboBox *combo) {
     struct CodecEntry {
         const char *id;
         const char *label;
     };
-    const std::array<CodecEntry, 3> codecs = {{
+    const std::array<CodecEntry, 10> codecs = {{
         {"libx264", "H.264 - Default"},
         {"libx265", "H.265 - High Efficiency"},
+        {"hevc_10bit", "H.265 10-bit (HEVC)"},
         {"libaom-av1", "AV1 - Maximum Compression"},
+        {"mpeg4", "MPEG-4"},
+        {"prores_422", "Apple ProRes 422 (.mov)"},
+        {"prores_hq", "Apple ProRes 422 HQ (.mov)"},
+        {"prores_4444", "Apple ProRes 4444 (.mov)"},
+        {"dnxhr_hq", "Avid DNxHR HQ (.mov)"},
+        {"dnxhr_hqx", "Avid DNxHR HQX 10-bit (.mov)"},
     }};
 
     combo->clear();
@@ -149,6 +133,147 @@ void populate_codecs(QComboBox *combo) {
 }
 
 } // namespace
+
+void MainWindow::populate_color_spaces(const std::filesystem::path &config_path) {
+    if (!color_) {
+        return;
+    }
+    QSignalBlocker blocker(color_);
+    color_->clear();
+    if (config_path.empty() || !std::filesystem::is_regular_file(config_path)) {
+        return;
+    }
+    OIIO::ColorConfig config(path_to_utf8(config_path));
+    if (config.has_error()) {
+        return;
+    }
+    const auto spaces = config.getColorSpaceNames();
+    QString utility_linear;
+    for (const auto &space : spaces) {
+        if (QString::fromStdString(space).compare("Utility - Linear - sRGB", Qt::CaseInsensitive) ==
+            0) {
+            utility_linear = QString::fromStdString(space);
+            color_->addItem(utility_linear, static_cast<int>(ColorSpacePreset::OcioConversion));
+            color_->setItemData(color_->count() - 1, utility_linear, Qt::UserRole + 1);
+            color_->setItemData(color_->count() - 1, utility_linear, Qt::UserRole + 3);
+            break;
+        }
+    }
+    auto roles = config.getRoles();
+    std::sort(roles.begin(), roles.end());
+    for (const auto &role : roles) {
+        const char *space = config.getColorSpaceNameByRole(role);
+        if (!space || !*space) {
+            continue;
+        }
+        const auto role_q = QString::fromStdString(role);
+        const auto space_q = QString::fromUtf8(space);
+        color_->addItem(role_q + " (" + space_q + ")",
+                        static_cast<int>(ColorSpacePreset::OcioConversion));
+        color_->setItemData(color_->count() - 1, role_q, Qt::UserRole + 1);
+        color_->setItemData(color_->count() - 1, space_q, Qt::UserRole + 3);
+    }
+    for (const auto &space : spaces) {
+        const auto space_q = QString::fromStdString(space);
+        if (!utility_linear.isEmpty() &&
+            space_q.compare(utility_linear, Qt::CaseInsensitive) == 0) {
+            continue;
+        }
+        color_->addItem(space_q, static_cast<int>(ColorSpacePreset::OcioConversion));
+        color_->setItemData(color_->count() - 1, space_q, Qt::UserRole + 1);
+        color_->setItemData(color_->count() - 1, space_q, Qt::UserRole + 3);
+    }
+    if (color_->count() > 0) {
+        color_->setCurrentIndex(0);
+    }
+}
+
+void MainWindow::populate_ocio_views(const std::filesystem::path &config_path,
+                                     const QString &selected_view) {
+    if (!ocio_view_combo_) {
+        return;
+    }
+    const QString display =
+        ocio_display_combo_ ? ocio_display_combo_->currentData().toString().trimmed() : QString();
+    QSignalBlocker blocker(ocio_view_combo_);
+    ocio_view_combo_->clear();
+    ocio_view_combo_->addItem(tr("(Default / Automatic)"), QString());
+    if (display.isEmpty()) {
+        ocio_view_combo_->setEnabled(false);
+        ocio_view_combo_->setCurrentIndex(0);
+        return;
+    }
+
+    std::vector<std::string> views;
+    try {
+        if (!config_path.empty() && std::filesystem::is_regular_file(config_path)) {
+            OIIO::ColorConfig config(path_to_utf8(config_path));
+            if (!config.has_error()) {
+                views = config.getViewNames(display.toStdString());
+            }
+        }
+    } catch (const std::exception &) {
+    }
+
+    for (const auto &view_name : views) {
+        const auto view_q = QString::fromStdString(view_name);
+        ocio_view_combo_->addItem(view_q, view_q);
+    }
+    ocio_view_combo_->setEnabled(!views.empty());
+
+    const QString target = selected_view.trimmed();
+    if (!target.isEmpty()) {
+        int idx = ocio_view_combo_->findData(target);
+        if (idx < 0) {
+            ocio_view_combo_->addItem(target, target);
+            idx = ocio_view_combo_->count() - 1;
+            ocio_view_combo_->setEnabled(true);
+        }
+        ocio_view_combo_->setCurrentIndex(idx);
+    } else {
+        ocio_view_combo_->setCurrentIndex(0);
+    }
+}
+
+void MainWindow::populate_ocio_displays(const std::filesystem::path &config_path,
+                                        const QString &selected_display,
+                                        const QString &selected_view) {
+    if (!ocio_display_combo_) {
+        return;
+    }
+    std::vector<std::string> displays;
+    try {
+        if (!config_path.empty() && std::filesystem::is_regular_file(config_path)) {
+            OIIO::ColorConfig config(path_to_utf8(config_path));
+            if (!config.has_error()) {
+                displays = config.getDisplayNames();
+            }
+        }
+    } catch (const std::exception &) {
+    }
+
+    {
+        QSignalBlocker blocker(ocio_display_combo_);
+        ocio_display_combo_->clear();
+        ocio_display_combo_->addItem(tr("(Default / Automatic)"), QString());
+        for (const auto &display_name : displays) {
+            const auto display_q = QString::fromStdString(display_name);
+            ocio_display_combo_->addItem(display_q, display_q);
+        }
+        const QString target = selected_display.trimmed();
+        if (!target.isEmpty()) {
+            int idx = ocio_display_combo_->findData(target);
+            if (idx < 0) {
+                ocio_display_combo_->addItem(target, target);
+                idx = ocio_display_combo_->count() - 1;
+            }
+            ocio_display_combo_->setCurrentIndex(idx);
+        } else {
+            ocio_display_combo_->setCurrentIndex(0);
+        }
+    }
+    populate_ocio_views(config_path, selected_view);
+}
 
 QWidget *MainWindow::build_inspector() {
     auto *panel = new QWidget(this);
@@ -224,9 +349,79 @@ QWidget *MainWindow::build_inspector() {
         color_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         color_->setMinimumWidth(0);
         color_->setEditable(false);
-        populate_color_space_combo(color_, ocio_path());
         color_->setToolTip(tr("Select input color space (OCIO/Standard). Output is always sRGB."));
         form_layout->addRow(tr("Color Space:"), color_);
+
+        auto *ocio_config_layout = new QHBoxLayout();
+        ocio_config_layout->setSpacing(6);
+        ocio_config_edit_ = new QLineEdit(seq_container);
+        ocio_config_edit_->setObjectName(QStringLiteral("ocio_config_edit"));
+        ocio_config_edit_->setPlaceholderText(tr("Default (bundled or $OCIO)"));
+        ocio_config_edit_->setToolTip(tr("Optional custom OpenColorIO config.ocio path."));
+        ocio_config_edit_->setClearButtonEnabled(true);
+        ocio_config_edit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        ocio_config_edit_->setMinimumWidth(0);
+        ocio_config_layout->addWidget(ocio_config_edit_, 1);
+
+        browse_ocio_btn_ = new QPushButton(tr("Browse"), seq_container);
+        browse_ocio_btn_->setObjectName(QStringLiteral("browse_ocio_btn"));
+        browse_ocio_btn_->setMaximumWidth(90);
+        browse_ocio_btn_->setIcon(IconManager().icon(QStringLiteral("browse"), icon_color, 16));
+        ocio_config_layout->addWidget(browse_ocio_btn_);
+        form_layout->addRow(tr("OCIO Config:"), ocio_config_layout);
+
+        auto *display_view_layout = new QHBoxLayout();
+        display_view_layout->setSpacing(6);
+        ocio_display_combo_ = new NoWheelComboBox(seq_container);
+        ocio_display_combo_->setObjectName(QStringLiteral("ocio_display_combo"));
+        ocio_display_combo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        ocio_display_combo_->setMinimumWidth(0);
+        ocio_display_combo_->setToolTip(tr("Optional OCIO Display transform."));
+        display_view_layout->addWidget(ocio_display_combo_, 1);
+
+        display_view_layout->addWidget(new QLabel(tr("View:"), seq_container));
+
+        ocio_view_combo_ = new NoWheelComboBox(seq_container);
+        ocio_view_combo_->setObjectName(QStringLiteral("ocio_view_combo"));
+        ocio_view_combo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        ocio_view_combo_->setMinimumWidth(0);
+        ocio_view_combo_->setToolTip(tr("Optional OCIO View transform."));
+        display_view_layout->addWidget(ocio_view_combo_, 1);
+        form_layout->addRow(tr("OCIO Display:"), display_view_layout);
+
+        std::filesystem::path initial_ocio;
+        try {
+            initial_ocio = ocio_path();
+        } catch (const std::exception &) {
+            initial_ocio = bundled_ocio_fallback();
+        }
+        populate_color_spaces(color_ ? initial_ocio : std::filesystem::path{});
+        populate_ocio_displays(initial_ocio);
+
+        auto *grade_layout = new QHBoxLayout();
+        grade_layout->setSpacing(8);
+        exposure_spin_ = new NoWheelDoubleSpinBox(seq_container);
+        exposure_spin_->setObjectName(QStringLiteral("exposure_spin"));
+        exposure_spin_->setRange(-10.0, 10.0);
+        exposure_spin_->setSingleStep(0.25);
+        exposure_spin_->setDecimals(2);
+        exposure_spin_->setValue(0.0);
+        exposure_spin_->setSuffix(QStringLiteral(" EV"));
+        exposure_spin_->setToolTip(tr("Scene-linear exposure adjustment in stops."));
+        grade_layout->addWidget(new QLabel(tr("Exposure:"), seq_container));
+        grade_layout->addWidget(exposure_spin_);
+
+        gamma_spin_ = new NoWheelDoubleSpinBox(seq_container);
+        gamma_spin_->setObjectName(QStringLiteral("gamma_spin"));
+        gamma_spin_->setRange(0.1, 4.0);
+        gamma_spin_->setSingleStep(0.05);
+        gamma_spin_->setDecimals(2);
+        gamma_spin_->setValue(1.0);
+        gamma_spin_->setToolTip(tr("Display gamma adjustment (default 1.0)."));
+        grade_layout->addWidget(new QLabel(tr("Gamma:"), seq_container));
+        grade_layout->addWidget(gamma_spin_);
+        grade_layout->addStretch();
+        form_layout->addRow(tr("Grade:"), grade_layout);
 
         layout->addLayout(form_layout);
         layout->addStretch();
@@ -437,6 +632,19 @@ QWidget *MainWindow::build_inspector() {
                              QStringLiteral("burnin_opacity_spin"), QString(), burnin_group);
         burnin_form->addRow(tr("Box Opacity:"), opacity_);
 
+        burnin_zone_combo_ = new NoWheelComboBox(burnin_group);
+        burnin_zone_combo_->setObjectName(QStringLiteral("burnin_zone_combo"));
+        burnin_zone_combo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        burnin_zone_combo_->setMinimumWidth(0);
+        burnin_zone_combo_->addItem(tr("(Auto)"), QString());
+        for (const auto zone : constants::kValidBurninZones) {
+            const auto zone_q = QString::fromUtf8(zone.data(), static_cast<int>(zone.size()));
+            burnin_zone_combo_->addItem(zone_q, zone_q);
+        }
+        burnin_zone_combo_->setToolTip(tr(
+            "Select a 6-zone HUD placement for burn-in overlays, or (Auto) for default layout."));
+        burnin_form->addRow(tr("HUD Zone:"), burnin_zone_combo_);
+
         burnin_layout->addLayout(burnin_form);
         overlay_layout->addWidget(burnin_group);
 
@@ -462,6 +670,90 @@ QWidget *MainWindow::build_inspector() {
         cs_layout->addLayout(cs_form);
         sheet_group_->set_expanded(false);
         overlay_layout->addWidget(sheet_group_);
+
+        slate_group_ = new CollapsibleGroup(tr("Intro Slate"), false, overlay_container);
+        slate_group_->setObjectName(QStringLiteral("slate_section"));
+        auto *slate_layout = slate_group_->content_layout();
+        slate_layout->setSpacing(8);
+        slate_layout->setContentsMargins(6, 6, 6, 6);
+
+        slate_enable_check_ =
+            make_check(tr("Enable Intro Slate"), false, QStringLiteral("slate_enable_check"),
+                       tr("Prepend an intro slate frame to the encoded video."), slate_group_);
+        slate_layout->addWidget(slate_enable_check_);
+
+        slate_preview_check_ =
+            make_check(tr("Preview Slate Card"), false, QStringLiteral("slate_preview_check"),
+                       tr("Preview the rendered intro slate card in the viewport."), slate_group_);
+        slate_layout->addWidget(slate_preview_check_);
+
+        auto *slate_form = new QFormLayout();
+        slate_form->setSpacing(8);
+        slate_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+        slate_title_edit_ = new QLineEdit(slate_group_);
+        slate_title_edit_->setObjectName(QStringLiteral("slate_title_edit"));
+        slate_title_edit_->setPlaceholderText(tr("Shot / Dailies title"));
+        slate_form->addRow(tr("Title:"), slate_title_edit_);
+
+        slate_show_edit_ = new QLineEdit(slate_group_);
+        slate_show_edit_->setObjectName(QStringLiteral("slate_show_edit"));
+        slate_show_edit_->setPlaceholderText(tr("Show or project name"));
+        slate_form->addRow(tr("Show:"), slate_show_edit_);
+
+        slate_shot_edit_ = new QLineEdit(slate_group_);
+        slate_shot_edit_->setObjectName(QStringLiteral("slate_shot_edit"));
+        slate_shot_edit_->setPlaceholderText(tr("Shot code"));
+        slate_form->addRow(tr("Shot:"), slate_shot_edit_);
+
+        slate_artist_edit_ = new QLineEdit(slate_group_);
+        slate_artist_edit_->setObjectName(QStringLiteral("slate_artist_edit"));
+        slate_artist_edit_->setPlaceholderText(tr("Artist name"));
+        slate_form->addRow(tr("Artist:"), slate_artist_edit_);
+
+        slate_notes_edit_ = new QLineEdit(slate_group_);
+        slate_notes_edit_->setObjectName(QStringLiteral("slate_notes_edit"));
+        slate_notes_edit_->setPlaceholderText(tr("Review notes"));
+        slate_form->addRow(tr("Notes:"), slate_notes_edit_);
+
+        slate_layout->addLayout(slate_form);
+        slate_group_->set_expanded(false);
+        overlay_layout->addWidget(slate_group_);
+
+        watermark_group_ = new CollapsibleGroup(tr("Watermark"), false, overlay_container);
+        watermark_group_->setObjectName(QStringLiteral("watermark_section"));
+        auto *watermark_layout = watermark_group_->content_layout();
+        watermark_layout->setSpacing(8);
+        watermark_layout->setContentsMargins(6, 6, 6, 6);
+
+        watermark_enable_check_ =
+            make_check(tr("Enable Watermark"), false, QStringLiteral("watermark_enable_check"),
+                       tr("Burn a text watermark across output frames."), watermark_group_);
+        watermark_layout->addWidget(watermark_enable_check_);
+
+        auto *watermark_form = new QFormLayout();
+        watermark_form->setSpacing(8);
+        watermark_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+        watermark_text_edit_ = new QLineEdit(watermark_group_);
+        watermark_text_edit_->setObjectName(QStringLiteral("watermark_text_edit"));
+        watermark_text_edit_->setPlaceholderText(tr("e.g. CONFIDENTIAL"));
+        watermark_form->addRow(tr("Text:"), watermark_text_edit_);
+
+        watermark_opacity_spin_ =
+            make_spin(0, 100, 25, QStringLiteral(" %"), QStringLiteral("watermark_opacity_spin"),
+                      QString(), watermark_group_);
+        watermark_form->addRow(tr("Opacity:"), watermark_opacity_spin_);
+
+        watermark_tiled_check_ =
+            make_check(tr("Tile across frame"), false, QStringLiteral("watermark_tiled_check"),
+                       QString(), watermark_group_);
+        watermark_form->addRow(watermark_tiled_check_);
+
+        watermark_layout->addLayout(watermark_form);
+        watermark_group_->set_expanded(false);
+        overlay_layout->addWidget(watermark_group_);
+
         overlay_layout->addStretch();
     }
     settings_tabs_->addTab(overlay_scroll, tr("Overlays"));
@@ -503,6 +795,16 @@ QWidget *MainWindow::build_inspector() {
 
     auto *reset_layout = new QHBoxLayout();
     reset_layout->setContentsMargins(4, 2, 4, 2);
+    load_preset_ = new QPushButton(tr("Load Preset"), panel);
+    load_preset_->setObjectName(QStringLiteral("load_preset_btn"));
+    load_preset_->setToolTip(tr("Load conversion settings from a JSON preset file."));
+    reset_layout->addWidget(load_preset_);
+
+    save_preset_ = new QPushButton(tr("Save Preset"), panel);
+    save_preset_->setObjectName(QStringLiteral("save_preset_btn"));
+    save_preset_->setToolTip(tr("Save current conversion settings to a JSON preset file."));
+    reset_layout->addWidget(save_preset_);
+
     reset_layout->addStretch();
     reset_settings_ = new QPushButton(tr("Reset to defaults"), panel);
     reset_settings_->setObjectName(QStringLiteral("reset_settings_btn"));

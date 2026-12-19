@@ -1,10 +1,42 @@
 #include "config.hpp"
+#include "constants.hpp"
 #include "exceptions.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace rk {
+void BurnInElement::validate() const {
+    if (font_size <= 0)
+        throw ConfigurationError("Burn-in font size must be greater than 0");
+    if (zone && !zone->empty() &&
+        std::find(constants::kValidBurninZones.begin(), constants::kValidBurninZones.end(),
+                  *zone) == constants::kValidBurninZones.end()) {
+        throw ConfigurationError("Invalid burn-in zone: " + *zone);
+    }
+}
+
+void BurnInConfig::validate() const {
+    if (background_opacity < 0 || background_opacity > 100)
+        throw ConfigurationError("Burn-in background opacity must be between 0 and 100");
+    for (const auto &element : elements)
+        element.validate();
+}
+
+void WatermarkConfig::validate() const {
+    const bool has_non_space =
+        std::any_of(text.begin(), text.end(), [](unsigned char c) { return !std::isspace(c); });
+    if (!has_non_space)
+        throw ConfigurationError("Watermark text must not be empty");
+    if (opacity < 0 || opacity > 100)
+        throw ConfigurationError("Watermark opacity must be between 0 and 100");
+    if (font_size <= 0)
+        throw ConfigurationError("Watermark font size must be greater than 0");
+    if (spacing <= 0)
+        throw ConfigurationError("Watermark spacing must be greater than 0");
+}
+
 void ContactSheetConfig::validate() const {
     if (font_size <= 0)
         throw ConfigurationError("Font size must be greater than 0");
@@ -55,6 +87,10 @@ void ConversionConfig::validate() const {
         throw ConfigurationError("Bitrate must be greater than 0");
     if (quality < 0 || quality > 10)
         throw ConfigurationError("Quality must be between 0 and 10");
+    if (!std::isfinite(exposure))
+        throw ConfigurationError("Exposure must be finite");
+    if (!std::isfinite(gamma) || gamma <= 0.0)
+        throw ConfigurationError("Gamma must be greater than 0");
     if (start_frame && end_frame && *start_frame > *end_frame)
         throw ConfigurationError("Start frame must be <= end frame");
     if (contact_sheet_mode && !contact_sheet_config)
@@ -62,5 +98,9 @@ void ConversionConfig::validate() const {
             "Contact sheet config is required when contact sheet mode is enabled");
     if (contact_sheet_config)
         contact_sheet_config->validate();
+    if (burnin_config)
+        burnin_config->validate();
+    if (watermark_config)
+        watermark_config->validate();
 }
 } // namespace rk

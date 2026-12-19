@@ -21,5 +21,6 @@ class OIIOReader {
     OIIO::ImageBuf read_imagebuf(const std::filesystem::path &path,
                                  const std::optional<std::string> &layer = {}) const;
     std::optional<double> get_metadata_fps(const std::filesystem::path &path) const;
+    static void clear_caches();
 };
 } // namespace rk

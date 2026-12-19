@@ -21,14 +21,27 @@ if(spdlog_FOUND)
     target_sources(renderkit_core PRIVATE src/core/logging.cpp)
     target_link_libraries(renderkit_core PUBLIC spdlog::spdlog)
 endif()
-if(RENDERKIT_REQUIRE_NATIVE_DEPENDENCIES)
-    find_package(OpenImageIO 3.0 CONFIG REQUIRED)
-    find_package(OpenColorIO 2.4 CONFIG REQUIRED)
-else()
-    find_package(OpenImageIO 2.4 CONFIG QUIET)
+find_package(OpenImageIO CONFIG ${RENDERKIT_FIND_MODE})
+if(OpenImageIO_FOUND AND OpenImageIO_VERSION VERSION_LESS "2.4")
+    message(FATAL_ERROR "OpenImageIO >= 2.4 is required (found ${OpenImageIO_VERSION})")
+endif()
+find_package(OpenColorIO CONFIG ${RENDERKIT_FIND_MODE})
+if(OpenColorIO_FOUND AND OpenColorIO_VERSION VERSION_LESS "2.1")
+    message(FATAL_ERROR "OpenColorIO >= 2.1 is required (found ${OpenColorIO_VERSION})")
 endif()
 if(OpenImageIO_FOUND)
-    target_sources(renderkit_core PRIVATE src/core/sequence_fps.cpp src/io/oiio_cache.cpp src/io/image_reader.cpp src/processing/scaler.cpp src/processing/color_space.cpp src/processing/burnin.cpp src/processing/contact_sheet.cpp src/processing/frame_pipeline.cpp)
+    target_sources(renderkit_core PRIVATE
+        src/core/sequence_fps.cpp
+        src/io/oiio_cache.cpp
+        src/io/image_reader.cpp
+        src/processing/scaler.cpp
+        src/processing/color_space.cpp
+        src/processing/burnin.cpp
+        src/processing/slate.cpp
+        src/processing/watermark.cpp
+        src/processing/contact_sheet.cpp
+        src/processing/still_contact_sheet.cpp
+        src/processing/frame_pipeline.cpp)
     target_link_libraries(renderkit_core PUBLIC OpenImageIO::OpenImageIO)
 endif()
 
@@ -41,12 +54,27 @@ if(Qt6_FOUND)
     if(OpenImageIO_FOUND)
         target_sources(renderkit_ui PRIVATE src/ui/preview_image.cpp src/ui/workers.cpp src/ui/workers.hpp src/ui/main_window.cpp src/ui/main_window_layout.cpp src/ui/main_window_inspector.cpp src/ui/main_window.hpp)
         target_compile_definitions(renderkit_ui PUBLIC RENDERKIT_HAS_OIIO=1)
-        target_sources(renderkit_core PRIVATE src/processing/video_encoder.cpp src/core/converter.cpp)
+        target_sources(renderkit_core PRIVATE
+            src/io/ffmpeg_locator.cpp
+            src/io/video_reader.cpp
+            src/processing/video_encoder.cpp
+            src/core/presets.cpp
+            src/core/batch.cpp
+            src/core/sequence_replacement.cpp
+            src/core/video_ingest.cpp
+            src/core/transcode.cpp
+            src/core/converter.cpp
+            src/cli/cli_runner.cpp)
         target_link_libraries(renderkit_core PUBLIC Qt6::Core)
-        add_executable(RenderKit WIN32 src/main.cpp)
+        if(WIN32)
+            add_executable(RenderKit WIN32 src/main.cpp resources/windows/renderkit.rc)
+        else()
+            add_executable(RenderKit src/main.cpp)
+        endif()
         target_link_libraries(RenderKit PRIVATE renderkit_ui)
         add_custom_command(TARGET RenderKit POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/resources/ocio" "$<TARGET_FILE_DIR:RenderKit>/data/ocio")
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/resources/ocio" "$<TARGET_FILE_DIR:RenderKit>/data/ocio"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/presets" "$<TARGET_FILE_DIR:RenderKit>/presets")
         if(WIN32 AND TARGET Qt6::QWindowsIntegrationPlugin)
             add_custom_command(TARGET RenderKit POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:RenderKit>/platforms"
@@ -69,6 +97,8 @@ if(Qt6_FOUND)
         endif()
         if(WIN32)
             set(RENDERKIT_FFMPEG_PLATFORM windows)
+        elseif(APPLE)
+            set(RENDERKIT_FFMPEG_PLATFORM macos)
         else()
             set(RENDERKIT_FFMPEG_PLATFORM linux)
         endif()
@@ -98,8 +128,17 @@ if(Qt6_FOUND)
                 POST_EXCLUDE_REGEXES "[/\\\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\\\].*"
                 RUNTIME DESTINATION .)
             install(DIRECTORY "${CMAKE_SOURCE_DIR}/resources/ocio" DESTINATION data)
+            install(DIRECTORY "${CMAKE_SOURCE_DIR}/presets/" DESTINATION presets)
             if(EXISTS "${RENDERKIT_FFMPEG_DIR}")
                 install(DIRECTORY "${RENDERKIT_FFMPEG_DIR}/" DESTINATION ffmpeg)
+            endif()
+        elseif(APPLE)
+            set_target_properties(RenderKit PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+            install(TARGETS RenderKit RUNTIME DESTINATION .)
+            install(DIRECTORY "${CMAKE_SOURCE_DIR}/resources/ocio" DESTINATION data)
+            install(DIRECTORY "${CMAKE_SOURCE_DIR}/presets/" DESTINATION presets)
+            if(EXISTS "${RENDERKIT_FFMPEG_DIR}")
+                install(DIRECTORY "${RENDERKIT_FFMPEG_DIR}/" DESTINATION ffmpeg USE_SOURCE_PERMISSIONS)
             endif()
         elseif(UNIX AND NOT APPLE)
             set_target_properties(RenderKit PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
@@ -125,6 +164,7 @@ if(Qt6_FOUND)
                 POST_EXCLUDE_REGEXES "^/(usr/)?lib.*/(ld-linux|lib(c|m|pthread|dl|rt|resolv)\\.so).*"
                 LIBRARY DESTINATION lib)
             install(DIRECTORY "${CMAKE_SOURCE_DIR}/resources/ocio" DESTINATION data)
+            install(DIRECTORY "${CMAKE_SOURCE_DIR}/presets/" DESTINATION presets)
             if(EXISTS "${RENDERKIT_FFMPEG_DIR}")
                 install(DIRECTORY "${RENDERKIT_FFMPEG_DIR}/" DESTINATION ffmpeg USE_SOURCE_PERMISSIONS)
             endif()
@@ -192,8 +232,38 @@ if(BUILD_TESTING)
             endif()
             add_test(NAME native_encoder COMMAND test_native_encoder)
             set_tests_properties(native_encoder PROPERTIES SKIP_RETURN_CODE 77)
+
+            add_executable(test_native_vfx_pipeline tests/cpp/test_vfx_pipeline.cpp)
+            target_link_libraries(test_native_vfx_pipeline PRIVATE renderkit_core)
+            target_compile_definitions(test_native_vfx_pipeline PRIVATE
+                RENDERKIT_TEST_OCIO_PATH="${CMAKE_CURRENT_SOURCE_DIR}/resources/ocio/config.ocio"
+                RENDERKIT_TEST_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
+            if(EXISTS "${RENDERKIT_FFMPEG_DIR}/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+                target_compile_definitions(test_native_vfx_pipeline PRIVATE RENDERKIT_TEST_FFMPEG="${RENDERKIT_FFMPEG_DIR}/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+            endif()
+            if(EXISTS "${RENDERKIT_FFMPEG_DIR}/ffprobe${CMAKE_EXECUTABLE_SUFFIX}")
+                target_compile_definitions(test_native_vfx_pipeline PRIVATE RENDERKIT_TEST_FFPROBE="${RENDERKIT_FFMPEG_DIR}/ffprobe${CMAKE_EXECUTABLE_SUFFIX}")
+            endif()
+            add_test(NAME native_vfx_pipeline COMMAND test_native_vfx_pipeline)
+            if(WIN32)
+                set_tests_properties(native_vfx_pipeline PROPERTIES ENVIRONMENT_MODIFICATION "${RENDERKIT_QT_TEST_ENV}")
+            endif()
+
+            add_executable(test_native_cli tests/cpp/test_cli.cpp)
+            target_link_libraries(test_native_cli PRIVATE renderkit_core)
+            target_compile_definitions(test_native_cli PRIVATE
+                RENDERKIT_TEST_BINARY="$<TARGET_FILE:RenderKit>"
+                RENDERKIT_TEST_OCIO_PATH="${CMAKE_CURRENT_SOURCE_DIR}/resources/ocio/config.ocio"
+                RENDERKIT_TEST_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
+            add_test(NAME native_cli COMMAND test_native_cli)
+            if(WIN32)
+                set_tests_properties(native_cli PROPERTIES ENVIRONMENT_MODIFICATION "${RENDERKIT_QT_TEST_ENV}")
+            endif()
+
             add_executable(test_native_window tests/cpp/test_main_window.cpp)
             target_link_libraries(test_native_window PRIVATE renderkit_ui)
+            target_compile_definitions(test_native_window PRIVATE
+                RENDERKIT_TEST_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
             if(EXISTS "${RENDERKIT_FFMPEG_DIR}/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
                 target_compile_definitions(test_native_window PRIVATE RENDERKIT_TEST_FFMPEG="${RENDERKIT_FFMPEG_DIR}/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
             endif()

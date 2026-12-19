@@ -1,5 +1,6 @@
 #pragma once
 #include "burnin.hpp"
+#include "color_space.hpp"
 #include "core/config.hpp"
 #include <OpenImageIO/imagebuf.h>
 #include <filesystem>
@@ -20,6 +21,8 @@ struct FramePreparationOptions {
     std::optional<int> output_height;
     double output_scale = 1.0;
     bool scale_preview_burnins = false;
+    OcioTransformOptions ocio_options;
+    std::optional<WatermarkConfig> watermark;
 };
 struct PreparedFrameBuffer {
     OIIO::ImageBuf buffer;

@@ -4,11 +4,13 @@
 #include "core/exceptions.hpp"
 #include "core/logging.hpp"
 #include "core/path_utils.hpp"
+#include "core/presets.hpp"
 #include "core/sequence_names.hpp"
 #include "icon_manager.hpp"
 #include "io/file_utils.hpp"
 #include "io/image_reader.hpp"
 #include "preview_widget.hpp"
+#include <OpenImageIO/color.h>
 #include <QAbstractButton>
 #include <QApplication>
 #include <QCheckBox>
@@ -39,6 +41,7 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
@@ -71,6 +74,12 @@ void set_validation_state(QComboBox *input, const QString &state) {
 }
 void set_validation_state(QLineEdit *edit, const QString &state) {
     polish_validation_widget(edit, state);
+}
+bool is_mov_codec(const QString &codec_id) {
+    const auto trimmed = codec_id.trimmed();
+    return trimmed.startsWith(QStringLiteral("prores_"), Qt::CaseInsensitive) ||
+           trimmed.startsWith(QStringLiteral("dnxhr_"), Qt::CaseInsensitive) ||
+           trimmed.startsWith(QStringLiteral("dnxhd"), Qt::CaseInsensitive);
 }
 void update_contact_sheet_tooltips(QSpinBox *columns, QSpinBox *padding, bool enabled) {
     if (enabled) {
@@ -165,20 +174,68 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
         if (!file.isEmpty())
             load_sequence(file);
     });
+    connect(browse_ocio_btn_, &QPushButton::clicked, this, [this] {
+        const auto start_dir = ocio_config_edit_->text().trimmed().isEmpty()
+                                   ? QString{}
+                                   : QFileInfo(ocio_config_edit_->text().trimmed()).absolutePath();
+        const auto file =
+            QFileDialog::getOpenFileName(this, tr("Select OpenColorIO Config"), start_dir,
+                                         tr("OCIO Config (*.ocio);;All Files (*.*)"));
+        if (!file.isEmpty())
+            apply_ocio_config(file, true);
+    });
+    connect(ocio_config_edit_, &QLineEdit::textEdited, this, [this] {
+        last_attempted_ocio_input_.clear();
+        set_validation_state(ocio_config_edit_, "");
+    });
+    connect(ocio_config_edit_, &QLineEdit::textChanged, this, [this](const QString &text) {
+        const auto trimmed = text.trimmed();
+        if (trimmed.isEmpty()) {
+            if (!applied_ocio_config_path_.isEmpty())
+                apply_ocio_config(QString(), true);
+            else
+                set_validation_state(ocio_config_edit_, "");
+        } else if (QFileInfo::exists(trimmed) && QFileInfo(trimmed).isFile()) {
+            apply_ocio_config(trimmed, false);
+        }
+    });
+    connect(ocio_config_edit_, &QLineEdit::editingFinished, this, [this] {
+        const auto trimmed = ocio_config_edit_->text().trimmed();
+        if (trimmed == applied_ocio_config_path_ || trimmed == last_attempted_ocio_input_)
+            return;
+        last_attempted_ocio_input_ = trimmed;
+        apply_ocio_config(trimmed, true);
+    });
+    connect(ocio_display_combo_, &QComboBox::currentIndexChanged, this, [this] {
+        std::filesystem::path resolved;
+        try {
+            resolved = ocio_path();
+        } catch (const std::exception &) {
+            resolved = bundled_ocio_fallback();
+        }
+        populate_ocio_views(resolved);
+        request_preview();
+    });
+    connect(ocio_view_combo_, &QComboBox::currentIndexChanged, this, [this] { request_preview(); });
+    connect(exposure_spin_, &QDoubleSpinBox::valueChanged, this, [this] { request_preview(); });
+    connect(gamma_spin_, &QDoubleSpinBox::valueChanged, this, [this] { request_preview(); });
     connect(browse_output_, &QPushButton::clicked, this, [this] {
         QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "RenderKit",
                            "RenderKit");
-        auto file = QFileDialog::getSaveFileName(this, "Save Video As",
-                                                 settings.value("last_output_dir").toString(),
-                                                 "MP4 Files (*.mp4);;All Files (*.*)");
+        auto file = QFileDialog::getSaveFileName(
+            this, "Save Video As", settings.value("last_output_dir").toString(),
+            "Video Files (*.mp4 *.mov);;MP4 Files (*.mp4);;MOV Files (*.mov);;All Files (*.*)");
         if (!file.isEmpty()) {
             const auto extension = QFileInfo(file).suffix().toLower();
-            if (extension != "mp4" && extension != "mov")
-                file += ".mp4";
+            if (extension != "mp4" && extension != "mov") {
+                const bool mov = codec_ && is_mov_codec(codec_->currentData().toString());
+                file += mov ? ".mov" : ".mp4";
+            }
             output_->setText(file);
             settings.setValue("last_output_dir", QFileInfo(file).absolutePath());
         }
     });
+    connect(codec_, &QComboBox::currentIndexChanged, this, [this] { on_codec_changed(); });
     connect(open_output_, &QPushButton::clicked, this, [this] { open_output(true); });
     connect(play_output_, &QPushButton::clicked, this, [this] { open_output(false); });
     connect(output_, &QLineEdit::textChanged, this, [this] { update_convert_gate(); });
@@ -284,16 +341,111 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
     });
     set_convert_button_state(false);
     connect(burnin_, &QCheckBox::toggled, this, [this](bool enabled) {
-        for (QWidget *widget :
-             QList<QWidget *>{burnin_frame_, burnin_layer_, burnin_fps_, font_size_, opacity_})
+        for (QWidget *widget : QList<QWidget *>{burnin_frame_, burnin_layer_, burnin_fps_,
+                                                font_size_, opacity_, burnin_zone_combo_})
             widget->setEnabled(enabled);
+    });
+    connect(burnin_zone_combo_, &QComboBox::currentIndexChanged, this, [this] {
+        preset_burnin_zones_.clear();
+        request_preview();
+    });
+    connect(slate_enable_check_, &QCheckBox::toggled, this, [this](bool enabled) {
+        for (QWidget *widget :
+             QList<QWidget *>{slate_title_edit_, slate_show_edit_, slate_shot_edit_,
+                              slate_artist_edit_, slate_notes_edit_})
+            widget->setEnabled(enabled);
+        if (enabled)
+            slate_group_->set_expanded(true);
+        if (!sequence_ && !(enabled && slate_preview_check_->isChecked())) {
+            ++preview_generation_;
+            if (current_preview_) {
+                disconnect(current_preview_, &PreviewWorker::preview_ready, this, nullptr);
+                disconnect(current_preview_, &PreviewWorker::preview_failed, this, nullptr);
+            }
+            preview_pending_ = false;
+            preview_->set_message("No preview");
+        }
+        request_preview();
+    });
+    connect(slate_preview_check_, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (!sequence_ && !(enabled && slate_enable_check_->isChecked())) {
+            ++preview_generation_;
+            if (current_preview_) {
+                disconnect(current_preview_, &PreviewWorker::preview_ready, this, nullptr);
+                disconnect(current_preview_, &PreviewWorker::preview_failed, this, nullptr);
+            }
+            preview_pending_ = false;
+            preview_->set_message("No preview");
+        }
+        request_preview();
+    });
+    for (QLineEdit *edit : {slate_title_edit_, slate_show_edit_, slate_shot_edit_,
+                            slate_artist_edit_, slate_notes_edit_}) {
+        connect(edit, &QLineEdit::textChanged, this, [this] {
+            if (slate_enable_check_->isChecked() && slate_preview_check_->isChecked())
+                request_preview();
+        });
+    }
+    connect(watermark_enable_check_, &QCheckBox::toggled, this, [this](bool enabled) {
+        for (QWidget *widget : QList<QWidget *>{watermark_text_edit_, watermark_opacity_spin_,
+                                                watermark_tiled_check_})
+            widget->setEnabled(enabled);
+        if (enabled)
+            watermark_group_->set_expanded(true);
+        request_preview();
+    });
+    connect(watermark_text_edit_, &QLineEdit::textChanged, this, [this] {
+        if (watermark_enable_check_->isChecked())
+            request_preview();
+    });
+    connect(watermark_opacity_spin_, &QSpinBox::valueChanged, this, [this] {
+        if (watermark_enable_check_->isChecked())
+            request_preview();
+    });
+    connect(watermark_tiled_check_, &QCheckBox::toggled, this, [this] {
+        if (watermark_enable_check_->isChecked())
+            request_preview();
+    });
+    connect(load_preset_, &QPushButton::clicked, this, [this] {
+        const auto file =
+            QFileDialog::getOpenFileName(this, tr("Load Conversion Preset"), QString(),
+                                         tr("JSON Presets (*.json);;All Files (*.*)"));
+        if (file.isEmpty())
+            return;
+        QString error;
+        if (!apply_preset_impl(path_from_utf8(file.toStdString()), &error)) {
+            QMessageBox::warning(this, tr("Preset Load Failed"), error);
+            return;
+        }
+        progress_label_->setText(QString("Loaded preset: %1").arg(QFileInfo(file).fileName()));
+    });
+    connect(save_preset_, &QPushButton::clicked, this, [this] {
+        auto file = QFileDialog::getSaveFileName(this, tr("Save Conversion Preset"), QString(),
+                                                 tr("JSON Presets (*.json);;All Files (*.*)"));
+        if (file.isEmpty())
+            return;
+        if (QFileInfo(file).suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) != 0)
+            file += QStringLiteral(".json");
+        QString error;
+        if (!save_preset_impl(path_from_utf8(file.toStdString()), &error)) {
+            QMessageBox::warning(this, tr("Preset Save Failed"), error);
+            return;
+        }
+        progress_label_->setText(QString("Saved preset: %1").arg(QFileInfo(file).fileName()));
     });
     connect(reset_settings_, &QPushButton::clicked, this, [this] {
         if (QMessageBox::question(this, "Reset to Defaults",
                                   "Reset settings panels to their default values?") !=
             QMessageBox::Yes)
             return;
-        QSignalBlocker blockWidth(width_), blockHeight(height_);
+        QSignalBlocker blockWidth(width_), blockHeight(height_), blockExposure(exposure_spin_),
+            blockGamma(gamma_spin_), blockZone(burnin_zone_combo_),
+            blockSlateEn(slate_enable_check_), blockSlatePv(slate_preview_check_),
+            blockSlateTitle(slate_title_edit_), blockSlateShow(slate_show_edit_),
+            blockSlateShot(slate_shot_edit_), blockSlateArtist(slate_artist_edit_),
+            blockSlateNotes(slate_notes_edit_), blockWmEn(watermark_enable_check_),
+            blockWmText(watermark_text_edit_), blockWmOp(watermark_opacity_spin_),
+            blockWmTiled(watermark_tiled_check_);
         fps_->setValue(24);
         width_->setValue(1920);
         height_->setValue(1080);
@@ -304,6 +456,21 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
         opacity_->setValue(30);
         columns_->setValue(4);
         padding_->setValue(4);
+        exposure_spin_->setValue(0.0);
+        gamma_spin_->setValue(1.0);
+        preset_burnin_zones_.clear();
+        burnin_zone_combo_->setCurrentIndex(0);
+        slate_enable_check_->setChecked(false);
+        slate_preview_check_->setChecked(false);
+        slate_title_edit_->clear();
+        slate_show_edit_->clear();
+        slate_shot_edit_->clear();
+        slate_artist_edit_->clear();
+        slate_notes_edit_->clear();
+        watermark_enable_check_->setChecked(false);
+        watermark_text_edit_->clear();
+        watermark_opacity_spin_->setValue(25);
+        watermark_tiled_check_->setChecked(false);
         for (auto *widget : {keep_fps_, keep_range_, keep_resolution_, burnin_, burnin_frame_,
                              burnin_layer_, burnin_fps_, overwrite_})
             widget->setChecked(true);
@@ -311,7 +478,20 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
         aspect_link_->setChecked(true);
         aspect_ratio_ = 1920.0 / 1080.0;
         codec_->setCurrentIndex(0);
+        apply_ocio_config(QString(), false, false);
+        for (QWidget *widget : QList<QWidget *>{burnin_frame_, burnin_layer_, burnin_fps_,
+                                                font_size_, opacity_, burnin_zone_combo_})
+            widget->setEnabled(true);
+        for (QWidget *widget :
+             QList<QWidget *>{slate_title_edit_, slate_show_edit_, slate_shot_edit_,
+                              slate_artist_edit_, slate_notes_edit_})
+            widget->setEnabled(false);
+        for (QWidget *widget : QList<QWidget *>{watermark_text_edit_, watermark_opacity_spin_,
+                                                watermark_tiled_check_})
+            widget->setEnabled(false);
+        on_codec_changed();
         save_settings();
+        request_preview();
         progress_label_->setText("Settings reset to defaults");
         log_info("Settings reset to defaults.");
         QTimer::singleShot(3000, this, [this] {
@@ -332,9 +512,16 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
     columns_->setEnabled(sheet_->isChecked());
     padding_->setEnabled(sheet_->isChecked());
     update_contact_sheet_tooltips(columns_, padding_, sheet_->isChecked());
-    for (QWidget *widget :
-         QList<QWidget *>{burnin_frame_, burnin_layer_, burnin_fps_, font_size_, opacity_})
+    for (QWidget *widget : QList<QWidget *>{burnin_frame_, burnin_layer_, burnin_fps_, font_size_,
+                                            opacity_, burnin_zone_combo_})
         widget->setEnabled(burnin_->isChecked());
+    for (QWidget *widget : QList<QWidget *>{slate_title_edit_, slate_show_edit_, slate_shot_edit_,
+                                            slate_artist_edit_, slate_notes_edit_})
+        widget->setEnabled(slate_enable_check_->isChecked());
+    for (QWidget *widget :
+         QList<QWidget *>{watermark_text_edit_, watermark_opacity_spin_, watermark_tiled_check_})
+        widget->setEnabled(watermark_enable_check_->isChecked());
+    on_codec_changed();
     if (!initial_path.isEmpty())
         load_sequence(initial_path);
 }
@@ -354,11 +541,121 @@ MainWindow::~MainWindow() {
         if (worker)
             worker->wait();
 }
-std::filesystem::path MainWindow::ocio_path() const {
-    auto bundled = QDir(QCoreApplication::applicationDirPath()).filePath("data/ocio/config.ocio");
+std::filesystem::path MainWindow::bundled_ocio_fallback() const {
+    const auto bundled =
+        QDir(QCoreApplication::applicationDirPath()).filePath("data/ocio/config.ocio");
     if (QFileInfo::exists(bundled))
         return path_from_utf8(bundled.toStdString());
     return std::filesystem::path("resources/ocio/config.ocio");
+}
+std::filesystem::path MainWindow::ocio_path() const {
+    std::optional<std::string> custom_ocio_path;
+    if (ocio_config_edit_) {
+        const auto text = ocio_config_edit_->text().trimmed();
+        if (!text.isEmpty())
+            custom_ocio_path = text.toStdString();
+    }
+    return resolve_ocio_config_path(custom_ocio_path, bundled_ocio_fallback());
+}
+bool MainWindow::apply_ocio_config(const QString &raw_path, bool interactive,
+                                   bool trigger_preview) {
+    const QString trimmed = raw_path.trimmed();
+    std::filesystem::path resolved;
+    try {
+        const std::optional<std::string> explicit_path =
+            trimmed.isEmpty() ? std::nullopt : std::optional<std::string>(trimmed.toStdString());
+        resolved = resolve_ocio_config_path(explicit_path, bundled_ocio_fallback());
+        if (!std::filesystem::is_regular_file(resolved))
+            throw ColorSpaceError("OCIO config file not found: " + path_to_utf8(resolved));
+        OIIO::ColorConfig check_cfg(path_to_utf8(resolved));
+        if (check_cfg.has_error())
+            throw ColorSpaceError(check_cfg.geterror());
+    } catch (const std::exception &error) {
+        const QString msg = QString::fromUtf8(error.what());
+        log_warn(std::string("Invalid OCIO config: ") + error.what());
+        if (!trimmed.isEmpty() && ocio_config_edit_)
+            set_validation_state(ocio_config_edit_, "invalid");
+        if (interactive)
+            QMessageBox::warning(this, tr("Invalid OCIO Config"), msg);
+        return false;
+    }
+
+    applied_ocio_config_path_ = trimmed;
+    last_attempted_ocio_input_ = trimmed;
+    if (ocio_config_edit_) {
+        QSignalBlocker blocker(ocio_config_edit_);
+        ocio_config_edit_->setText(trimmed);
+        set_validation_state(ocio_config_edit_, trimmed.isEmpty() ? "" : "valid");
+    }
+    populate_color_spaces(resolved);
+    populate_ocio_displays(resolved);
+    if (trigger_preview)
+        request_preview();
+    return true;
+}
+void MainWindow::on_codec_changed() {
+    if (!codec_ || !output_)
+        return;
+    const bool mov = is_mov_codec(codec_->currentData().toString());
+    const QString target_ext = mov ? QStringLiteral(".mov") : QStringLiteral(".mp4");
+    output_->setPlaceholderText(
+        QStringLiteral("Select output destination (%1)...").arg(target_ext));
+    const QString current = output_->text().trimmed();
+    if (mov && current.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive))
+        output_->setText(current.left(current.size() - 4) + QStringLiteral(".mov"));
+    else if (!mov && current.endsWith(QStringLiteral(".mov"), Qt::CaseInsensitive))
+        output_->setText(current.left(current.size() - 4) + QStringLiteral(".mp4"));
+}
+OcioTransformOptions MainWindow::ocio_transform_options() const {
+    OcioTransformOptions options;
+    if (ocio_display_combo_) {
+        const auto display = ocio_display_combo_->currentData().toString().trimmed();
+        if (!display.isEmpty())
+            options.display = display.toStdString();
+    }
+    if (ocio_view_combo_ && ocio_view_combo_->isEnabled()) {
+        const auto view = ocio_view_combo_->currentData().toString().trimmed();
+        if (!view.isEmpty())
+            options.view = view.toStdString();
+    }
+    if (exposure_spin_)
+        options.exposure = exposure_spin_->value();
+    if (gamma_spin_)
+        options.gamma = std::max(0.1, gamma_spin_->value());
+    return options;
+}
+std::optional<SlateConfig> MainWindow::slate_config() const {
+    if (!slate_enable_check_ || !slate_enable_check_->isChecked())
+        return std::nullopt;
+    SlateConfig config;
+    config.enabled = true;
+    if (slate_title_edit_)
+        config.title = slate_title_edit_->text().trimmed().toStdString();
+    if (slate_show_edit_)
+        config.show = slate_show_edit_->text().trimmed().toStdString();
+    if (slate_shot_edit_)
+        config.shot = slate_shot_edit_->text().trimmed().toStdString();
+    if (slate_artist_edit_)
+        config.artist = slate_artist_edit_->text().trimmed().toStdString();
+    if (slate_notes_edit_)
+        config.notes = slate_notes_edit_->text().trimmed().toStdString();
+    return config;
+}
+std::optional<WatermarkConfig> MainWindow::watermark_config(bool strict) const {
+    if (!watermark_enable_check_ || !watermark_enable_check_->isChecked())
+        return std::nullopt;
+    const QString text = watermark_text_edit_ ? watermark_text_edit_->text().trimmed() : QString{};
+    if (text.isEmpty()) {
+        if (strict)
+            throw ConfigurationError("Watermark text must not be empty when watermark is enabled.");
+        return std::nullopt;
+    }
+    WatermarkConfig config;
+    config.text = text.toStdString();
+    config.opacity = watermark_opacity_spin_ ? watermark_opacity_spin_->value() : 25;
+    config.tiled = watermark_tiled_check_ ? watermark_tiled_check_->isChecked() : false;
+    config.validate();
+    return config;
 }
 ContactSheetConfig MainWindow::contact_sheet_config() const {
     ContactSheetConfig config;
@@ -376,10 +673,12 @@ ContactSheetConfig MainWindow::contact_sheet_config() const {
 BurnInConfig MainWindow::burnin_config() const {
     BurnInConfig config;
     config.background_opacity = opacity_->value();
-    for (const auto &[enabled, text, alignment] :
-         {std::tuple{burnin_frame_, "Frame: {frame}", "left"},
-          std::tuple{burnin_layer_, "Layer: {layer}", "center"},
-          std::tuple{burnin_fps_, "FPS: {fps:.2f}", "right"}}) {
+    const QString selected_zone =
+        burnin_zone_combo_ ? burnin_zone_combo_->currentData().toString().trimmed() : QString{};
+    for (const auto &[enabled, key, text, alignment] :
+         {std::tuple{burnin_frame_, QStringLiteral("frame"), "Frame: {frame}", "left"},
+          std::tuple{burnin_layer_, QStringLiteral("layer"), "Layer: {layer}", "center"},
+          std::tuple{burnin_fps_, QStringLiteral("fps"), "FPS: {fps:.2f}", "right"}}) {
         if (enabled->isChecked() && (enabled != burnin_layer_ || !sheet_->isChecked())) {
             BurnInElement element;
             element.text_template = text;
@@ -387,10 +686,340 @@ BurnInConfig MainWindow::burnin_config() const {
             element.x = 0;
             element.y = 10;
             element.font_size = font_size_->value();
+            if (!selected_zone.isEmpty()) {
+                element.zone = selected_zone.toStdString();
+            } else if (preset_burnin_zones_.contains(key)) {
+                const auto preserved = preset_burnin_zones_.value(key).trimmed();
+                if (!preserved.isEmpty())
+                    element.zone = preserved.toStdString();
+            }
             config.elements.push_back(element);
         }
     }
     return config;
+}
+ConversionConfig MainWindow::build_conversion_config(bool for_preset, bool strict_watermark) const {
+    ConversionConfig config;
+    config.input_pattern = input_->currentText().trimmed().toStdString();
+    config.output_path = output_->text().trimmed().toStdString();
+    const QString codec_id = codec_->currentData().toString().trimmed();
+    config.codec = codec_id.isEmpty() ? "libx264" : codec_id.toStdString();
+    if (for_preset) {
+        if (config.input_pattern.empty())
+            config.input_pattern = "render.%04d.exr";
+        if (config.output_path.empty())
+            config.output_path =
+                std::string("preset_output") + (is_mov_codec(codec_id) ? ".mov" : ".mp4");
+        if (!keep_fps_->isChecked())
+            config.fps = fps_->value();
+    } else {
+        config.fps = keep_fps_->isChecked() && source_fps_ ? source_fps_
+                                                           : std::optional<double>(fps_->value());
+    }
+    if (!keep_range_->isChecked()) {
+        config.start_frame = start_->value();
+        config.end_frame = end_->value();
+    }
+    if (!keep_resolution_->isChecked()) {
+        config.width = width_->value();
+        config.height = height_->value();
+    }
+    config.layer = layer_->currentText().toStdString();
+    config.color_space_preset = static_cast<ColorSpacePreset>(color_->currentData().toInt());
+    if (config.color_space_preset == ColorSpacePreset::OcioConversion)
+        config.explicit_input_color_space =
+            color_->currentData(Qt::UserRole + 1).toString().toStdString();
+    else if (config.color_space_preset == ColorSpacePreset::LinearToSrgb)
+        config.explicit_input_color_space = "";
+    if (ocio_config_edit_) {
+        const auto custom_ocio = ocio_config_edit_->text().trimmed();
+        if (!custom_ocio.isEmpty())
+            config.ocio_config_path = custom_ocio.toStdString();
+    }
+    const auto ocio_opts = ocio_transform_options();
+    config.ocio_display = ocio_opts.display;
+    config.ocio_view = ocio_opts.view;
+    config.exposure = ocio_opts.exposure;
+    config.gamma = ocio_opts.gamma;
+    config.quality = quality_->value();
+    config.prefetch_workers = workers_->value();
+    if (burnin_->isChecked())
+        config.burnin_config = burnin_config();
+    if (sheet_->isChecked()) {
+        config.contact_sheet_mode = true;
+        config.contact_sheet_config = contact_sheet_config();
+    }
+    config.slate_config = slate_config();
+    config.watermark_config = watermark_config(strict_watermark);
+    return config;
+}
+bool MainWindow::apply_preset(const std::filesystem::path &path) {
+    return apply_preset_impl(path);
+}
+bool MainWindow::save_preset(const std::filesystem::path &path) const {
+    return save_preset_impl(path);
+}
+bool MainWindow::save_preset_impl(const std::filesystem::path &path, QString *error_out) const {
+    try {
+        ConversionConfig config = build_conversion_config(/*for_preset=*/true,
+                                                          /*strict_watermark=*/true);
+        config.validate();
+        save_preset_file(path, config);
+        log_info("Saved preset: " + path_to_utf8(path));
+        return true;
+    } catch (const std::exception &error) {
+        log_error(std::string("Preset save failed: ") + error.what());
+        if (error_out)
+            *error_out = QString::fromUtf8(error.what());
+        return false;
+    }
+}
+bool MainWindow::apply_preset_impl(const std::filesystem::path &path, QString *error_out) {
+    try {
+        ConversionConfig config = build_conversion_config(/*for_preset=*/true,
+                                                          /*strict_watermark=*/false);
+        apply_preset_file(path, config);
+
+        {
+            QSignalBlocker blockCodec(codec_), blockQuality(quality_), blockWorkers(workers_),
+                blockKeepFps(keep_fps_), blockFps(fps_), blockKeepRange(keep_range_),
+                blockStart(start_), blockEnd(end_), blockKeepRes(keep_resolution_),
+                blockWidth(width_), blockHeight(height_), blockLayer(layer_),
+                blockExposure(exposure_spin_), blockGamma(gamma_spin_), blockSheet(sheet_),
+                blockCols(columns_), blockPad(padding_), blockBurnin(burnin_),
+                blockBurninFrame(burnin_frame_), blockBurninLayer(burnin_layer_),
+                blockBurninFps(burnin_fps_), blockFontSize(font_size_), blockOpacity(opacity_),
+                blockZone(burnin_zone_combo_), blockSlateEn(slate_enable_check_),
+                blockSlatePv(slate_preview_check_), blockSlateTitle(slate_title_edit_),
+                blockSlateShow(slate_show_edit_), blockSlateShot(slate_shot_edit_),
+                blockSlateArtist(slate_artist_edit_), blockSlateNotes(slate_notes_edit_),
+                blockWmEn(watermark_enable_check_), blockWmText(watermark_text_edit_),
+                blockWmOp(watermark_opacity_spin_), blockWmTiled(watermark_tiled_check_);
+
+            if (!config.codec.empty()) {
+                const int codec_idx = codec_->findData(QString::fromStdString(config.codec));
+                if (codec_idx >= 0)
+                    codec_->setCurrentIndex(codec_idx);
+            }
+            quality_->setValue(
+                std::clamp(config.quality, quality_->minimum(), quality_->maximum()));
+            workers_->setValue(
+                std::clamp(config.prefetch_workers, workers_->minimum(), workers_->maximum()));
+
+            if (!config.fps) {
+                keep_fps_->setChecked(true);
+            } else {
+                keep_fps_->setChecked(false);
+                fps_->setValue(*config.fps);
+            }
+
+            if (config.width && config.height) {
+                keep_resolution_->setChecked(false);
+                width_->setValue(*config.width);
+                height_->setValue(*config.height);
+                if (*config.height > 0)
+                    aspect_ratio_ = *config.width / double(*config.height);
+            } else {
+                keep_resolution_->setChecked(true);
+            }
+
+            if (config.start_frame && config.end_frame) {
+                keep_range_->setChecked(false);
+                if (*config.start_frame < start_->minimum())
+                    start_->setMinimum(*config.start_frame);
+                if (*config.end_frame > end_->maximum())
+                    end_->setMaximum(*config.end_frame);
+                start_->setValue(*config.start_frame);
+                end_->setValue(*config.end_frame);
+            } else {
+                keep_range_->setChecked(true);
+            }
+
+            if (config.layer && !config.layer->empty()) {
+                pending_layer_ = QString::fromStdString(*config.layer);
+                int idx = layer_->findText(pending_layer_, Qt::MatchExactly);
+                if (idx < 0)
+                    idx = layer_->findText(pending_layer_, Qt::MatchFixedString);
+                if (idx >= 0) {
+                    layer_->setCurrentIndex(idx);
+                    pending_layer_.clear();
+                }
+            }
+
+            const QString preset_ocio = config.ocio_config_path
+                                            ? QString::fromStdString(*config.ocio_config_path)
+                                            : QString{};
+            apply_ocio_config(preset_ocio, /*interactive=*/false, /*trigger_preview=*/false);
+
+            std::filesystem::path resolved_ocio;
+            try {
+                resolved_ocio = ocio_path();
+            } catch (const std::exception &) {
+                resolved_ocio = bundled_ocio_fallback();
+            }
+            populate_ocio_displays(
+                resolved_ocio,
+                config.ocio_display ? QString::fromStdString(*config.ocio_display) : QString{},
+                config.ocio_view ? QString::fromStdString(*config.ocio_view) : QString{});
+
+            {
+                QSignalBlocker blockColor(color_);
+                if (config.explicit_input_color_space &&
+                    !config.explicit_input_color_space->empty()) {
+                    const QString space =
+                        QString::fromStdString(*config.explicit_input_color_space);
+                    int idx = color_->findData(space, Qt::UserRole + 1, Qt::MatchFixedString);
+                    if (idx < 0)
+                        idx = color_->findText(space, Qt::MatchFixedString);
+                    if (idx < 0)
+                        idx = color_->findText(space, Qt::MatchContains);
+                    if (idx < 0) {
+                        color_->addItem(space, static_cast<int>(ColorSpacePreset::OcioConversion));
+                        idx = color_->count() - 1;
+                        color_->setItemData(idx, space, Qt::UserRole + 1);
+                        color_->setItemData(idx, space, Qt::UserRole + 3);
+                    }
+                    color_->setCurrentIndex(idx);
+                } else if (color_->count() > 0) {
+                    color_->setCurrentIndex(0);
+                }
+            }
+
+            exposure_spin_->setValue(config.exposure);
+            gamma_spin_->setValue(std::max(0.1, config.gamma));
+
+            sheet_->setChecked(config.contact_sheet_mode);
+            if (config.contact_sheet_config) {
+                columns_->setValue(std::clamp(config.contact_sheet_config->columns,
+                                              columns_->minimum(), columns_->maximum()));
+                padding_->setValue(std::clamp(config.contact_sheet_config->padding,
+                                              padding_->minimum(), padding_->maximum()));
+            }
+            if (config.contact_sheet_mode)
+                sheet_group_->set_expanded(true);
+
+            preset_burnin_zones_.clear();
+            if (!config.burnin_config) {
+                burnin_->setChecked(false);
+                burnin_zone_combo_->setCurrentIndex(0);
+            } else {
+                burnin_->setChecked(true);
+                bool has_frame = false, has_layer = false, has_fps = false;
+                std::set<std::string> non_empty_zones;
+                bool has_empty_zone = false;
+                for (const auto &el : config.burnin_config->elements) {
+                    if (el.text_template.find("{frame}") != std::string::npos)
+                        has_frame = true;
+                    if (el.text_template.find("{layer}") != std::string::npos)
+                        has_layer = true;
+                    if (el.text_template.find("{fps") != std::string::npos)
+                        has_fps = true;
+                    if (el.zone && !el.zone->empty())
+                        non_empty_zones.insert(*el.zone);
+                    else
+                        has_empty_zone = true;
+                }
+                burnin_frame_->setChecked(has_frame);
+                burnin_layer_->setChecked(has_layer);
+                burnin_fps_->setChecked(has_fps);
+                if (!config.burnin_config->elements.empty()) {
+                    font_size_->setValue(
+                        std::clamp(config.burnin_config->elements.front().font_size,
+                                   font_size_->minimum(), font_size_->maximum()));
+                }
+                opacity_->setValue(std::clamp(config.burnin_config->background_opacity,
+                                              opacity_->minimum(), opacity_->maximum()));
+                if (non_empty_zones.size() == 1 && !has_empty_zone) {
+                    const int idx = burnin_zone_combo_->findData(
+                        QString::fromStdString(*non_empty_zones.begin()));
+                    burnin_zone_combo_->setCurrentIndex(idx >= 0 ? idx : 0);
+                } else if (!non_empty_zones.empty()) {
+                    for (const auto &el : config.burnin_config->elements) {
+                        if (!el.zone || el.zone->empty())
+                            continue;
+                        const auto z = QString::fromStdString(*el.zone);
+                        if (el.text_template.find("{frame}") != std::string::npos)
+                            preset_burnin_zones_[QStringLiteral("frame")] = z;
+                        if (el.text_template.find("{layer}") != std::string::npos)
+                            preset_burnin_zones_[QStringLiteral("layer")] = z;
+                        if (el.text_template.find("{fps") != std::string::npos)
+                            preset_burnin_zones_[QStringLiteral("fps")] = z;
+                    }
+                    burnin_zone_combo_->setCurrentIndex(0);
+                } else {
+                    burnin_zone_combo_->setCurrentIndex(0);
+                }
+            }
+
+            if (!config.slate_config) {
+                slate_enable_check_->setChecked(false);
+                slate_preview_check_->setChecked(false);
+                slate_title_edit_->clear();
+                slate_show_edit_->clear();
+                slate_shot_edit_->clear();
+                slate_artist_edit_->clear();
+                slate_notes_edit_->clear();
+            } else {
+                slate_enable_check_->setChecked(config.slate_config->enabled);
+                slate_title_edit_->setText(QString::fromStdString(config.slate_config->title));
+                slate_show_edit_->setText(QString::fromStdString(config.slate_config->show));
+                slate_shot_edit_->setText(QString::fromStdString(config.slate_config->shot));
+                slate_artist_edit_->setText(QString::fromStdString(config.slate_config->artist));
+                slate_notes_edit_->setText(QString::fromStdString(config.slate_config->notes));
+                if (config.slate_config->enabled)
+                    slate_group_->set_expanded(true);
+            }
+
+            if (!config.watermark_config) {
+                watermark_enable_check_->setChecked(false);
+                watermark_text_edit_->clear();
+                watermark_opacity_spin_->setValue(25);
+                watermark_tiled_check_->setChecked(false);
+            } else {
+                watermark_enable_check_->setChecked(true);
+                watermark_text_edit_->setText(
+                    QString::fromStdString(config.watermark_config->text));
+                watermark_opacity_spin_->setValue(std::clamp(config.watermark_config->opacity,
+                                                             watermark_opacity_spin_->minimum(),
+                                                             watermark_opacity_spin_->maximum()));
+                watermark_tiled_check_->setChecked(config.watermark_config->tiled);
+                watermark_group_->set_expanded(true);
+            }
+        }
+
+        fps_->setDisabled(keep_fps_->isChecked());
+        start_->setDisabled(keep_range_->isChecked());
+        end_->setDisabled(keep_range_->isChecked());
+        width_->setDisabled(keep_resolution_->isChecked());
+        height_->setDisabled(keep_resolution_->isChecked());
+        aspect_link_->setDisabled(keep_resolution_->isChecked());
+        layer_->setEnabled(
+            !sheet_->isChecked() &&
+            (layer_->count() > 1 || (layer_->count() == 1 && layer_->itemText(0) != "RGBA")));
+        columns_->setEnabled(sheet_->isChecked());
+        padding_->setEnabled(sheet_->isChecked());
+        update_contact_sheet_tooltips(columns_, padding_, sheet_->isChecked());
+        for (QWidget *widget : QList<QWidget *>{burnin_frame_, burnin_layer_, burnin_fps_,
+                                                font_size_, opacity_, burnin_zone_combo_})
+            widget->setEnabled(burnin_->isChecked());
+        for (QWidget *widget :
+             QList<QWidget *>{slate_title_edit_, slate_show_edit_, slate_shot_edit_,
+                              slate_artist_edit_, slate_notes_edit_})
+            widget->setEnabled(slate_enable_check_->isChecked());
+        for (QWidget *widget : QList<QWidget *>{watermark_text_edit_, watermark_opacity_spin_,
+                                                watermark_tiled_check_})
+            widget->setEnabled(watermark_enable_check_->isChecked());
+
+        on_codec_changed();
+        request_preview();
+        log_info("Loaded preset: " + path_to_utf8(path));
+        return true;
+    } catch (const std::exception &error) {
+        log_warn(std::string("Preset load failed: ") + error.what());
+        if (error_out)
+            *error_out = QString::fromUtf8(error.what());
+        return false;
+    }
 }
 void MainWindow::load_sequence(const QString &input) {
     const auto generation = ++sequence_generation_;
@@ -522,6 +1151,14 @@ void MainWindow::load_sequence(const QString &input) {
                 layer_->addItem(QString::fromStdString(name));
             if (layer_->count() == 0)
                 layer_->addItem("RGBA");
+            if (!pending_layer_.isEmpty()) {
+                int match_idx = layer_->findText(pending_layer_, Qt::MatchExactly);
+                if (match_idx < 0)
+                    match_idx = layer_->findText(pending_layer_, Qt::MatchFixedString);
+                if (match_idx >= 0)
+                    layer_->setCurrentIndex(match_idx);
+                pending_layer_.clear();
+            }
             layer_->blockSignals(false);
             if (layer_->count() > 1)
                 log_info("Found " + std::to_string(layer_->count()) + " layers.");
@@ -545,9 +1182,11 @@ void MainWindow::load_sequence(const QString &input) {
             timeline_start_->setText(QString::number(sequence_->frame_numbers.front()));
             timeline_end_->setText(QString::number(sequence_->frame_numbers.back()));
             timeline_current_->setText(QString("Frame: %1").arg(sequence_->frame_numbers.front()));
+            const std::string auto_ext =
+                codec_ && is_mov_codec(codec_->currentData().toString()) ? ".mov" : ".mp4";
             const auto stem = derive_sequence_stem(pattern_text.toStdString());
             const auto auto_output = QString::fromStdString(
-                path_to_utf8(sequence_->base_path / path_from_utf8(stem + ".mp4")));
+                path_to_utf8(sequence_->base_path / path_from_utf8(stem + auto_ext)));
             output_->setText(auto_output);
             log_info("Auto-detected output: " + QFileInfo(auto_output).fileName().toStdString());
             progress_label_->setText(
@@ -575,7 +1214,11 @@ void MainWindow::load_sequence(const QString &input) {
                         info_workers_.end());
 }
 void MainWindow::request_preview(bool scrubbing) {
-    if (!sequence_ || sequence_->frame_numbers.empty())
+    const bool preview_slate = !scrubbing && slate_enable_check_ &&
+                               slate_enable_check_->isChecked() && slate_preview_check_ &&
+                               slate_preview_check_->isChecked();
+    const bool has_sequence = sequence_ && !sequence_->frame_numbers.empty();
+    if (!has_sequence && !preview_slate)
         return;
     const auto generation = ++preview_generation_;
     if (current_preview_ && current_preview_->isRunning()) {
@@ -584,32 +1227,77 @@ void MainWindow::request_preview(bool scrubbing) {
         preview_pending_ = true;
         return;
     }
-    const auto frame = sequence_->frame_numbers.at(static_cast<std::size_t>(timeline_->value()));
-    FramePreparationOptions options;
-    options.frame_path = sequence_->get_file_path(frame);
-    options.ocio_config = ocio_path();
-    options.layer = layer_->currentText().toStdString();
-    const auto preview_path = QString::fromStdString(path_to_utf8(options.frame_path));
-    options.preset = static_cast<ColorSpacePreset>(color_->currentData().toInt());
-    if (options.preset == ColorSpacePreset::OcioConversion)
-        options.input_space = color_->currentData(Qt::UserRole + 1).toString().toStdString();
-    options.output_scale = preview_scale_->value() / 100.0;
-    if (sheet_->isChecked() && !scrubbing)
-        options.contact_sheet = contact_sheet_config();
-    if (burnin_->isChecked() && !scrubbing) {
-        options.burnin = burnin_config();
-        options.scale_preview_burnins = true;
+    PreviewWorker::Request req;
+    int frame = 1;
+    if (has_sequence) {
+        const int idx = std::clamp(timeline_->value(), 0,
+                                   static_cast<int>(sequence_->frame_numbers.size()) - 1);
+        frame = sequence_->frame_numbers.at(static_cast<std::size_t>(idx));
+        req.options.frame_path = sequence_->get_file_path(frame);
     }
-    options.metadata = {frame, path_to_utf8(options.frame_path.filename()), fps_->value(),
-                        layer_->currentText().toStdString(), options.input_space.value_or("")};
-    auto *worker = new PreviewWorker(std::move(options), this);
+    try {
+        req.options.ocio_config = ocio_path();
+    } catch (const std::exception &error) {
+        preview_->set_message(QString::fromUtf8(error.what()));
+        log_error("Preview error: " + std::string(error.what()));
+        return;
+    }
+    req.options.layer = layer_->currentText().toStdString();
+    const auto preview_path = req.options.frame_path.empty()
+                                  ? QString()
+                                  : QString::fromStdString(path_to_utf8(req.options.frame_path));
+    req.options.preset = static_cast<ColorSpacePreset>(color_->currentData().toInt());
+    if (req.options.preset == ColorSpacePreset::OcioConversion)
+        req.options.input_space = color_->currentData(Qt::UserRole + 1).toString().toStdString();
+    req.options.output_scale = preview_scale_->value() / 100.0;
+    req.options.ocio_options = ocio_transform_options();
+    req.ocio_options = req.options.ocio_options;
+    if (has_sequence && sheet_->isChecked() && !scrubbing)
+        req.options.contact_sheet = contact_sheet_config();
+    if (has_sequence && burnin_->isChecked() && !scrubbing) {
+        req.options.burnin = burnin_config();
+        req.options.scale_preview_burnins = true;
+    }
+    if (!scrubbing) {
+        const auto wm = watermark_config(/*strict=*/false);
+        req.options.watermark = wm;
+        req.watermark = wm;
+        req.slate = slate_config();
+        req.preview_slate = preview_slate;
+    }
+    req.options.metadata.frame = frame;
+    req.options.metadata.file = req.options.frame_path.empty()
+                                    ? std::string{}
+                                    : path_to_utf8(req.options.frame_path.filename());
+    req.options.metadata.fps = keep_fps_->isChecked() && source_fps_ ? *source_fps_ : fps_->value();
+    req.options.metadata.layer = layer_->currentText().toStdString();
+    req.options.metadata.colorspace = req.options.input_space.value_or("");
+    if (slate_shot_edit_)
+        req.options.metadata.shot = slate_shot_edit_->text().trimmed().toStdString();
+    if (slate_show_edit_)
+        req.options.metadata.show = slate_show_edit_->text().trimmed().toStdString();
+    if (slate_artist_edit_)
+        req.options.metadata.artist = slate_artist_edit_->text().trimmed().toStdString();
+    if (width_->value() > 0 && height_->value() > 0)
+        req.options.metadata.resolution =
+            std::to_string(width_->value()) + "x" + std::to_string(height_->value());
+    if (has_sequence) {
+        const int range_start =
+            keep_range_->isChecked() ? sequence_->frame_numbers.front() : start_->value();
+        const int range_end =
+            keep_range_->isChecked() ? sequence_->frame_numbers.back() : end_->value();
+        req.options.metadata.frame_range =
+            std::to_string(range_start) + "-" + std::to_string(range_end);
+    }
+    auto *worker = new PreviewWorker(std::move(req), this);
     current_preview_ = worker;
     previews_.append(worker);
     connect(worker, &PreviewWorker::preview_ready, this,
             [this, preview_path, generation](const QImage &image) {
                 if (generation != preview_generation_)
                     return;
-                preview_->set_source_path(preview_path);
+                if (!preview_path.isEmpty())
+                    preview_->set_source_path(preview_path);
                 preview_->set_image(image);
             });
     connect(worker, &PreviewWorker::preview_failed, this, [this, generation](const QString &error) {
@@ -805,35 +1493,8 @@ void MainWindow::start_conversion() {
             throw ConfigurationError(error);
         if (!overwrite_->isChecked() && QFileInfo::exists(output_->text().trimmed()))
             throw ConfigurationError("Output file already exists");
-        ConversionConfig config;
-        config.input_pattern = input_->currentText().toStdString();
-        config.output_path = output_->text().trimmed().toStdString();
-        config.fps = keep_fps_->isChecked() && source_fps_ ? source_fps_
-                                                           : std::optional<double>(fps_->value());
-        if (!keep_range_->isChecked()) {
-            config.start_frame = start_->value();
-            config.end_frame = end_->value();
-        }
-        if (!keep_resolution_->isChecked()) {
-            config.width = width_->value();
-            config.height = height_->value();
-        }
-        config.layer = layer_->currentText().toStdString();
-        config.color_space_preset = static_cast<ColorSpacePreset>(color_->currentData().toInt());
-        if (config.color_space_preset == ColorSpacePreset::OcioConversion)
-            config.explicit_input_color_space =
-                color_->currentData(Qt::UserRole + 1).toString().toStdString();
-        else if (config.color_space_preset == ColorSpacePreset::LinearToSrgb)
-            config.explicit_input_color_space = "";
-        config.codec = codec_->currentData().toString().toStdString();
-        config.quality = quality_->value();
-        config.prefetch_workers = workers_->value();
-        if (burnin_->isChecked())
-            config.burnin_config = burnin_config();
-        if (sheet_->isChecked()) {
-            config.contact_sheet_mode = true;
-            config.contact_sheet_config = contact_sheet_config();
-        }
+        ConversionConfig config =
+            build_conversion_config(/*for_preset=*/false, /*strict_watermark=*/true);
         config.validate();
         auto *worker = new ConversionWorker(std::move(config), ocio_path(), this);
         log_info("Conversion started: " + output_->text().toStdString());
@@ -907,47 +1568,86 @@ void MainWindow::start_conversion() {
 }
 void MainWindow::save_settings() {
     QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "RenderKit", "RenderKit");
-    const QList<std::pair<QString, QSpinBox *>> integers{{"width", width_},
-                                                         {"height", height_},
-                                                         {"prefetch_workers", workers_},
-                                                         {"preview_scale", preview_scale_},
-                                                         {"burnin_font_size", font_size_},
-                                                         {"burnin_opacity", opacity_},
-                                                         {"cs_columns", columns_},
-                                                         {"cs_padding", padding_}};
+    const QList<std::pair<QString, QSpinBox *>> integers{
+        {"width", width_},
+        {"height", height_},
+        {"prefetch_workers", workers_},
+        {"preview_scale", preview_scale_},
+        {"burnin_font_size", font_size_},
+        {"burnin_opacity", opacity_},
+        {"cs_columns", columns_},
+        {"cs_padding", padding_},
+        {"watermark_opacity", watermark_opacity_spin_}};
     for (const auto &[key, widget] : integers)
         settings.setValue(key, widget->value());
     const QList<std::pair<QString, QCheckBox *>> booleans{
-        {"keep_source_fps", keep_fps_},        {"keep_source_frame_range", keep_range_},
-        {"keep_resolution", keep_resolution_}, {"burnin_enable", burnin_},
-        {"burnin_frame", burnin_frame_},       {"burnin_layer", burnin_layer_},
-        {"burnin_fps", burnin_fps_},           {"cs_enable", sheet_}};
+        {"keep_source_fps", keep_fps_},
+        {"keep_source_frame_range", keep_range_},
+        {"keep_resolution", keep_resolution_},
+        {"burnin_enable", burnin_},
+        {"burnin_frame", burnin_frame_},
+        {"burnin_layer", burnin_layer_},
+        {"burnin_fps", burnin_fps_},
+        {"cs_enable", sheet_},
+        {"slate_enable", slate_enable_check_},
+        {"slate_preview", slate_preview_check_},
+        {"watermark_enable", watermark_enable_check_},
+        {"watermark_tiled", watermark_tiled_check_}};
     for (const auto &[key, widget] : booleans)
         settings.setValue(key, widget->isChecked());
     settings.setValue("quality", quality_->value());
     settings.setValue("aspect_linked", aspect_link_->isChecked());
     settings.setValue("fps", fps_->value());
     settings.setValue("codec_text", codec_->currentText());
+    settings.setValue("exposure", exposure_spin_->value());
+    settings.setValue("gamma", gamma_spin_->value());
+    settings.setValue("ocio_config_path", ocio_config_edit_->text().trimmed());
+    settings.setValue("ocio_display", ocio_display_combo_->currentData().toString());
+    settings.setValue("ocio_view", ocio_view_combo_->currentData().toString());
+    settings.setValue("burnin_zone", burnin_zone_combo_->currentData().toString());
+    settings.setValue("slate_title", slate_title_edit_->text());
+    settings.setValue("slate_show", slate_show_edit_->text());
+    settings.setValue("slate_shot", slate_shot_edit_->text());
+    settings.setValue("slate_artist", slate_artist_edit_->text());
+    settings.setValue("slate_notes", slate_notes_edit_->text());
+    settings.setValue("watermark_text", watermark_text_edit_->text());
 }
 void MainWindow::restore_settings() {
     QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "RenderKit", "RenderKit");
-    QSignalBlocker width_blocker(width_), height_blocker(height_);
-    const QList<std::pair<QString, QSpinBox *>> integers{{"width", width_},
-                                                         {"height", height_},
-                                                         {"prefetch_workers", workers_},
-                                                         {"preview_scale", preview_scale_},
-                                                         {"burnin_font_size", font_size_},
-                                                         {"burnin_opacity", opacity_},
-                                                         {"cs_columns", columns_},
-                                                         {"cs_padding", padding_}};
+    QSignalBlocker width_blocker(width_), height_blocker(height_), exposure_blocker(exposure_spin_),
+        gamma_blocker(gamma_spin_), zone_blocker(burnin_zone_combo_),
+        slate_en_blocker(slate_enable_check_), slate_pv_blocker(slate_preview_check_),
+        slate_title_blocker(slate_title_edit_), slate_show_blocker(slate_show_edit_),
+        slate_shot_blocker(slate_shot_edit_), slate_artist_blocker(slate_artist_edit_),
+        slate_notes_blocker(slate_notes_edit_), wm_en_blocker(watermark_enable_check_),
+        wm_text_blocker(watermark_text_edit_), wm_op_blocker(watermark_opacity_spin_),
+        wm_tiled_blocker(watermark_tiled_check_);
+    const QList<std::pair<QString, QSpinBox *>> integers{
+        {"width", width_},
+        {"height", height_},
+        {"prefetch_workers", workers_},
+        {"preview_scale", preview_scale_},
+        {"burnin_font_size", font_size_},
+        {"burnin_opacity", opacity_},
+        {"cs_columns", columns_},
+        {"cs_padding", padding_},
+        {"watermark_opacity", watermark_opacity_spin_}};
     for (const auto &[key, widget] : integers)
         if (settings.contains(key))
             widget->setValue(settings.value(key).toInt());
     const QList<std::pair<QString, QCheckBox *>> booleans{
-        {"keep_source_fps", keep_fps_},        {"keep_source_frame_range", keep_range_},
-        {"keep_resolution", keep_resolution_}, {"burnin_enable", burnin_},
-        {"burnin_frame", burnin_frame_},       {"burnin_layer", burnin_layer_},
-        {"burnin_fps", burnin_fps_},           {"cs_enable", sheet_}};
+        {"keep_source_fps", keep_fps_},
+        {"keep_source_frame_range", keep_range_},
+        {"keep_resolution", keep_resolution_},
+        {"burnin_enable", burnin_},
+        {"burnin_frame", burnin_frame_},
+        {"burnin_layer", burnin_layer_},
+        {"burnin_fps", burnin_fps_},
+        {"cs_enable", sheet_},
+        {"slate_enable", slate_enable_check_},
+        {"slate_preview", slate_preview_check_},
+        {"watermark_enable", watermark_enable_check_},
+        {"watermark_tiled", watermark_tiled_check_}};
     for (const auto &[key, widget] : booleans)
         if (settings.contains(key))
             widget->setChecked(settings.value(key).toBool());
@@ -956,6 +1656,37 @@ void MainWindow::restore_settings() {
     aspect_ratio_ = width_->value() / double(height_->value());
     fps_->setValue(settings.value("fps", 24).toDouble());
     codec_->setCurrentText(settings.value("codec_text", codec_->currentText()).toString());
+    exposure_spin_->setValue(settings.value("exposure", 0.0).toDouble());
+    gamma_spin_->setValue(std::max(0.1, settings.value("gamma", 1.0).toDouble()));
+    if (settings.contains("ocio_config_path")) {
+        const auto saved_ocio = settings.value("ocio_config_path").toString().trimmed();
+        if (!saved_ocio.isEmpty())
+            apply_ocio_config(saved_ocio, /*interactive=*/false, /*trigger_preview=*/false);
+    }
+    if (settings.contains("ocio_display") || settings.contains("ocio_view")) {
+        const auto saved_display = settings.value("ocio_display").toString().trimmed();
+        const auto saved_view = settings.value("ocio_view").toString().trimmed();
+        if (!saved_display.isEmpty() || !saved_view.isEmpty()) {
+            std::filesystem::path resolved;
+            try {
+                resolved = ocio_path();
+            } catch (const std::exception &) {
+                resolved = bundled_ocio_fallback();
+            }
+            populate_ocio_displays(resolved, saved_display, saved_view);
+        }
+    }
+    if (settings.contains("burnin_zone")) {
+        const auto zone = settings.value("burnin_zone").toString().trimmed();
+        const int idx = zone.isEmpty() ? 0 : burnin_zone_combo_->findData(zone);
+        burnin_zone_combo_->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    slate_title_edit_->setText(settings.value("slate_title", "").toString());
+    slate_show_edit_->setText(settings.value("slate_show", "").toString());
+    slate_shot_edit_->setText(settings.value("slate_shot", "").toString());
+    slate_artist_edit_->setText(settings.value("slate_artist", "").toString());
+    slate_notes_edit_->setText(settings.value("slate_notes", "").toString());
+    watermark_text_edit_->setText(settings.value("watermark_text", "").toString());
     const auto recent = settings.value("recent_patterns").toStringList();
     input_->addItems(recent);
     if (!recent.isEmpty())
