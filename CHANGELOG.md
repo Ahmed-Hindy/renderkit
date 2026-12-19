@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Native C++20 / Qt 6 Application & Headless CLI** — full native desktop app and headless CLI (`ui`, `convert-exr-sequence`, `batch-convert`, `contact-sheet`, `replace-sequence-with-mp4`, `batch-replace`, `video-to-exr`, `transcode`, `proxy`) with bundled OpenColorIO and portable FFmpeg on Windows, Linux, and macOS.
+- **VFX Studio Color Pipeline** — custom `$OCIO` / `--ocio-config` support, OCIO Display/View transforms, color-space alias fallback, and Exposure/Gamma grading controls in both GUI and CLI.
+- **VFX Overlays** — 6-zone HUD burn-ins (`top_left` through `bottom_right`), configurable intro slates (title, show, shot, artist, notes), and single or tiled text watermarks.
+- **Editorial Codecs & Audio** — 10-bit HEVC (`libx265`), Apple ProRes (`prores_ks`), Avid DNxHR, SVT-AV1 (`libsvtav1`) alongside `libaom-av1`, and `--audio` muxing.
+- **Video Ingest, Transcode & Proxies** — `video-to-exr` for ingesting video plates to half/full-float OpenEXR sequences, `transcode` for graded/watermarked video conversion, and `proxy` for scaled review proxies.
+- **JSON Studio Presets & DCC Integrations** — shareable JSON presets (`presets/studio_dailies.json`, `presets/editorial_prores422.json`, `presets/client_review_watermarked.json`) with `RENDERKIT_PRESET_PATH` lookup, plus Houdini and Nuke pipeline scripts under `integrations/`.
+- **Cross-Platform Native CI & Draft Release Workflow** — automated Windows (MSVC + vcpkg + MSYS2 FFmpeg), Linux (vcpkg dynamic), and macOS (Homebrew) builds, 10 CTest suites, and `Native release (draft)` packaging with `SHA256SUMS`.
+
+### Changed
+- **Redesigned 4-Tab VFX Inspector UI** — organized around `Media`, `Color & Look`, `Overlays`, and `Output & Transcode` with responsive breakpoints, live timeline scrubbing, and fullscreen inspection.
+- **Legacy Python Package Retained** — `src/renderkit/` remains available side-by-side as a legacy option while users transition to the native builds.
+
+### Fixed
+- Replaced removed `uv --native-tls run` invocations with `uv run --system-certs` in Nuitka and PyInstaller CI workflows and `scripts/build_nuitka.ps1`.
+- Added `pull-requests: read` permission to the `release` job in `.github/workflows/native-release.yml` so `gh release create --generate-notes` succeeds.
+
 ## [1.1.0] - 2026-06-16
 
 ### Added
