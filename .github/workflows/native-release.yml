@@ -1,0 +1,103 @@
+name: Native release (draft)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. native-v2.0.0-rc.1)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^native-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag '$RELEASE_TAG'. Expected native-v<major>.<minor>.<patch>[-prerelease]." >&2
+            exit 1
+          fi
+
+  build:
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cpp-rewrite.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      TARGET_SHA: ${{ github.sha }}
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^native-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag '$RELEASE_TAG'. Expected native-v<major>.<minor>.<patch>[-prerelease]." >&2
+            exit 1
+          fi
+
+      - name: Download Windows package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: RenderKit-native-windows
+          path: release-artifacts
+
+      - name: Download Linux package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: RenderKit-native-linux
+          path: release-artifacts
+
+      - name: Verify artifacts and generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          if [[ ! -f "RenderKit-windows.zip" || ! -s "RenderKit-windows.zip" ]]; then
+            echo "Missing or empty RenderKit-windows.zip." >&2
+            exit 1
+          fi
+          if [[ ! -f "RenderKit-linux.zip" || ! -s "RenderKit-linux.zip" ]]; then
+            echo "Missing or empty RenderKit-linux.zip." >&2
+            exit 1
+          fi
+          sha256sum RenderKit-windows.zip RenderKit-linux.zip > SHA256SUMS
+
+      - name: Create draft prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release for tag '$RELEASE_TAG' already exists." >&2
+            exit 1
+          fi
+          if gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Tag '$RELEASE_TAG' already exists in repository." >&2
+            exit 1
+          fi
+          cd release-artifacts
+          gh release create "$RELEASE_TAG" \
+            RenderKit-windows.zip \
+            RenderKit-linux.zip \
+            SHA256SUMS \
+            --draft \
+            --prerelease \
+            --target "$TARGET_SHA" \
+            --title "$RELEASE_TAG" \
+            --generate-notes
