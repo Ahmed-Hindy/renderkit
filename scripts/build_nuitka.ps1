@@ -86,7 +86,7 @@ if ($IsWindows) {
     $nuitkaArgs = @("--zig", "--windows-console-mode=disable") + $nuitkaArgs
 }
 
-& uv --native-tls run --extra packaging python -m nuitka @nuitkaArgs $entryScript
+& uv run --system-certs --extra packaging python -m nuitka @nuitkaArgs $entryScript
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

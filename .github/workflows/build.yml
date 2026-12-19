@@ -107,7 +107,7 @@ jobs:
 
       - name: Stage portable FFmpeg (Linux/macOS)
         if: matrix.os != 'windows-latest'
-        run: uv --native-tls run --extra packaging python scripts/stage_portable_ffmpeg.py
+        run: uv run --system-certs --extra packaging python scripts/stage_portable_ffmpeg.py
 
       - name: Install dependencies
         run: uv pip install --system -e . pyinstaller
