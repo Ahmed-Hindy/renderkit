@@ -4,7 +4,7 @@
 [![Documentation](https://img.shields.io/badge/docs-mkdocs-blue)](https://Ahmed-Hindy.github.io/renderkit/)
 
 RenderKit is a native C++20/Qt6 desktop app and headless CLI for VFX review movies, plate ingest, and transcoding.
-Open an image sequence or video, choose the review settings you need, and click **Convert**.
+Open an image sequence, choose the review settings you need, and click **Convert** (use the `video-to-exr` or `transcode` CLI commands for video inputs).
 
 ![RenderKit desktop UI screenshot](docs/images/renderkit-ui-screenshot.png)
 
@@ -42,7 +42,7 @@ When the render finishes, use **Play Result** or **Open Output Folder**.
 ## What It Can Make
 
 - Review movies from EXR, TIFF, PNG, and JPEG sequences (single-layer and multi-layer AOV contact sheets).
-- **Editorial & delivery codecs**: H.264, 10-bit H.265/HEVC, AV1 (`libaom-av1` / `libsvtav1`), Apple ProRes (`prores_ks`), and Avid DNxHR, with optional audio muxing.
+- **Editorial & delivery codecs**: H.264, 10-bit H.265/HEVC (`hevc_10bit`), AV1 (`libaom-av1`, plus `libsvtav1` on Linux/macOS — Windows FFmpeg builds fall back to `libaom-av1`), Apple ProRes (`prores_422`, `prores_hq`, `prores_4444`), and Avid DNxHR (`dnxhr_hq`, `dnxhr_hqx`), with optional audio muxing.
 - **Color pipeline**: `$OCIO` config support, Display/View transforms, Exposure/Gamma grading, and built-in presets.
 - **VFX overlays**: 6-zone HUD burn-ins (frame, layer, FPS, custom metadata), intro slates, and single or tiled watermarks.
 - **Pipeline CLI & DCC hooks**: Headless batch conversion with manifests, safe sequence replacement with `ffprobe` verification, video-to-EXR plate ingest, video transcoding/proxies, JSON studio presets (`presets/`), and Houdini/Nuke hooks (`integrations/`).

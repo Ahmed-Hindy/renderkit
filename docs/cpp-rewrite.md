@@ -4,7 +4,7 @@ RenderKit's native C++20 and Qt 6 implementation is merged into `main` alongside
 
 ## Building from Source
 
-The Windows and Linux presets use a pinned vcpkg baseline (`vcpkg.json` / `vcpkg-configuration.json`) with OpenImageIO (FreeType + OpenColorIO), Qt 6, and GoogleTest. macOS uses Homebrew dependencies (`qt@6`, `openimageio`, `opencolorio`, `googletest`, `ffmpeg`).
+The Windows and Linux presets use a pinned vcpkg baseline (`vcpkg.json` / `vcpkg-configuration.json`) with OpenImageIO (FreeType + OpenColorIO), Qt 6, and GoogleTest. macOS uses Homebrew dependencies (`qt@6`, `openimageio`, `opencolorio`, `spdlog`, `googletest`, `ffmpeg`).
 
 ### Windows (MSVC + vcpkg)
 
@@ -32,7 +32,7 @@ For an installed package, launch `./renderkit` from the package directory; the l
 ### macOS (Homebrew)
 
 ```bash
-brew install cmake ninja qt@6 openimageio opencolorio googletest ffmpeg
+brew install cmake ninja qt@6 openimageio opencolorio spdlog googletest ffmpeg
 cmake --preset macos
 cmake --build --preset macos --parallel
 ctest --preset macos --output-on-failure

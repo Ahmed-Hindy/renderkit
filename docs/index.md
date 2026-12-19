@@ -20,7 +20,7 @@ The desktop app is the main end-user path; these docs focus on CLI automation, n
 - Convert a single EXR layer/AOV or generate multi-AOV contact sheet movies and still grids.
 - Apply `$OCIO` Display/View transforms, built-in color presets, and Exposure/Gamma grading.
 - Add 6-zone HUD burn-ins, intro slates, text/tiled watermarks, and audio tracks.
-- Choose H.264, 10-bit H.265/HEVC, AV1 (`libaom-av1` / `libsvtav1`), ProRes, or DNxHR codecs.
+- Choose H.264, 10-bit H.265/HEVC (`hevc_10bit`), AV1 (`libaom-av1`, plus `libsvtav1` on Linux/macOS — Windows FFmpeg builds fall back to `libaom-av1`), ProRes (`prores_422`, `prores_hq`, `prores_4444`), or DNxHR codecs.
 - Share JSON studio presets via `--preset` and `RENDERKIT_PRESET_PATH`.
 
 ## Quick Commands

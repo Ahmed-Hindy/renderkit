@@ -25,6 +25,8 @@ uv run renderkit --help
 
 ## Command Overview
 
+On Linux release bundles, substitute `./renderkit` for `RenderKit` so the launcher sets `LD_LIBRARY_PATH` for Qt plugins:
+
 ```bash
 RenderKit --help
 RenderKit --version
@@ -110,12 +112,12 @@ RenderKit convert-exr-sequence render.%04d.exr review.mp4 --preset client_review
 
 ### Codec, Quality & Audio
 
-H.264 is the default. Use H.265 (10-bit), AV1 (`libaom-av1` or `libsvtav1`), ProRes (`prores_ks`), or DNxHR (`dnxhr_hq`) as needed, and optionally mux an audio track:
+H.264 (`libx264`) is the default. Use 10-bit H.265 (`hevc_10bit` / `libx265_10bit`), AV1 (`libaom-av1`, or `libsvtav1` on Linux/macOS — Windows FFmpeg builds fall back to `libaom-av1`), named Apple ProRes profiles (`prores_422`, `prores_hq`, `prores_4444` to select the 10-bit/12-bit input path), or Avid DNxHR (`dnxhr_hq`, `dnxhr_hqx`) as needed, and optionally mux an audio track:
 
 ```bash
-RenderKit convert-exr-sequence render.%04d.exr output.mp4 --codec libx265 --quality 8
+RenderKit convert-exr-sequence render.%04d.exr output.mp4 --codec hevc_10bit --quality 8
 RenderKit convert-exr-sequence render.%04d.exr output.mp4 --codec libsvtav1 --quality 8
-RenderKit convert-exr-sequence render.%04d.exr editorial.mov --codec prores_ks --audio dialogue.wav
+RenderKit convert-exr-sequence render.%04d.exr editorial.mov --codec prores_422 --audio dialogue.wav
 ```
 
 `--quality` uses a 0-10 scale where 10 is highest quality.
@@ -252,11 +254,12 @@ write the same MP4 path in one run, RenderKit appends a numeric suffix such as `
 Default manifests:
 
 - `_review_mp4s/renderkit_batch_manifest.csv`
-- `_review_mp4s/renderkit_batch_results.jsonl`
+- **Native CLI**: `_review_mp4s/renderkit_batch_manifest.json` (JSON array written after the batch finishes; configured via `--manifest-json`, does not accept `--manifest-jsonl`)
+- **Legacy Python CLI**: `_review_mp4s/renderkit_batch_results.jsonl` (line-delimited JSON stream; configured via `--manifest-jsonl`)
 
 Each manifest record includes the source pattern, output path, frame count, frame range, output
-size, status, and error text. Use the JSONL file for automation that tails results while a batch is
-running, and the CSV file for review in spreadsheets or asset-management tools.
+size, status, and error text. Use the JSON/JSONL file for automation and the CSV file for review
+in spreadsheets or asset-management tools.
 
 ### Verify Review MP4s
 
@@ -425,7 +428,8 @@ calls or stage renamed MP4s in `--mp4-dir`.
 | `--layer` | EXR layer/AOV to extract. | None |
 | `--overwrite` | Overwrite output files if they exist. | `False` |
 | `--manifest-csv` | CSV manifest path. Relative paths resolve under `ROOT`. | `OUTPUT_DIR/renderkit_batch_manifest.csv` |
-| `--manifest-jsonl` | JSONL results path. Relative paths resolve under `ROOT`. | `OUTPUT_DIR/renderkit_batch_results.jsonl` |
+| `--manifest-json` | JSON array manifest path written on completion (native CLI). | `OUTPUT_DIR/renderkit_batch_manifest.json` |
+| `--manifest-jsonl` | JSONL results stream path (legacy Python CLI only). | `OUTPUT_DIR/renderkit_batch_results.jsonl` |
 | `--no-progress` | Disable progress bars for stable captured logs. | `False` |
 
 ## `replace-sequence-with-mp4` Options
@@ -475,11 +479,11 @@ calls or stage renamed MP4s in `--mp4-dir`.
 | `--start-frame` | Starting output frame number. | `1001` |
 | `--source-start` | First source video frame index to decode. | `0` |
 | `--source-end` | Last source video frame index to decode. | Last frame |
-| `--compression` | EXR compression (`zip`, `zips`, `piz`, `dwaa`, `none`, etc.). | `zip` |
+| `--compression` | EXR compression (`dwaa`, `zip`, `zips`, `piz`, `none`, etc.). Pass `--compression zip` explicitly for ZIP. | `dwaa` |
 | `--full-float` (`--float32`) | Write 32-bit float EXRs instead of 16-bit half-float. | `False` |
 | `--ocio-config` (`--ocio`) | Path to a custom OCIO config file. | `$OCIO` or bundled |
-| `--input-space` | Input color space name for OCIO conversion. | None |
-| `--output-space` | Output color space name for EXR plates. | None |
+| `--input-space` | Input color space name for OCIO conversion. When both `--input-space` and `--output-space` are omitted, decoded frames convert from `sRGB` to `Linear`. | `sRGB` |
+| `--output-space` | Output color space name for EXR plates. When both `--input-space` and `--output-space` are omitted, decoded frames convert from `sRGB` to `Linear`. | `Linear` |
 | `--overwrite` | Overwrite existing EXR frames. | `False` |
 
 ## `transcode` Options (Native CLI)
@@ -489,7 +493,7 @@ calls or stage renamed MP4s in `--mp4-dir`.
 | `INPUT_VIDEO` | Source video file. | Required |
 | `OUTPUT_PATH` | Output video file path. | Required |
 | `--preset` | Studio JSON preset name or file path. | None |
-| `--codec` | Output codec (`libx264`, `libx265`, `libaom-av1`, `libsvtav1`, `prores_ks`, `dnxhr_hq`). | `libx264` |
+| `--codec` | Output codec (`libx264`, `libx265`, `hevc_10bit`, `libaom-av1`, `libsvtav1`, `prores_422`, `prores_hq`, `prores_4444`, `dnxhr_hq`, `dnxhr_hqx`). | `libx264` |
 | `--quality` | Visual quality on a 0-10 scale. | `10` |
 | `--bitrate` | Explicit target bitrate in kbps. | Auto |
 | `--fps` | Override output frame rate. | Source FPS |

@@ -11,13 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Native C++20 / Qt 6 Application & Headless CLI** — full native desktop app and headless CLI (`ui`, `convert-exr-sequence`, `batch-convert`, `contact-sheet`, `replace-sequence-with-mp4`, `batch-replace`, `video-to-exr`, `transcode`, `proxy`) with bundled OpenColorIO and portable FFmpeg on Windows, Linux, and macOS.
 - **VFX Studio Color Pipeline** — custom `$OCIO` / `--ocio-config` support, OCIO Display/View transforms, color-space alias fallback, and Exposure/Gamma grading controls in both GUI and CLI.
 - **VFX Overlays** — 6-zone HUD burn-ins (`top_left` through `bottom_right`), configurable intro slates (title, show, shot, artist, notes), and single or tiled text watermarks.
-- **Editorial Codecs & Audio** — 10-bit HEVC (`libx265`), Apple ProRes (`prores_ks`), Avid DNxHR, SVT-AV1 (`libsvtav1`) alongside `libaom-av1`, and `--audio` muxing.
+- **Editorial Codecs & Audio** — 10-bit HEVC (`hevc_10bit` / `libx265_10bit`), Apple ProRes (`prores_422`, `prores_hq`, `prores_4444`), Avid DNxHR (`dnxhr_hq`, `dnxhr_hqx`), SVT-AV1 (`libsvtav1` on Linux/macOS; Windows FFmpeg builds do not enable `libsvtav1` and fall back to `libaom-av1`), and `--audio` muxing.
 - **Video Ingest, Transcode & Proxies** — `video-to-exr` for ingesting video plates to half/full-float OpenEXR sequences, `transcode` for graded/watermarked video conversion, and `proxy` for scaled review proxies.
 - **JSON Studio Presets & DCC Integrations** — shareable JSON presets (`presets/studio_dailies.json`, `presets/editorial_prores422.json`, `presets/client_review_watermarked.json`) with `RENDERKIT_PRESET_PATH` lookup, plus Houdini and Nuke pipeline scripts under `integrations/`.
 - **Cross-Platform Native CI & Draft Release Workflow** — automated Windows (MSVC + vcpkg + MSYS2 FFmpeg), Linux (vcpkg dynamic), and macOS (Homebrew) builds, 10 CTest suites, and `Native release (draft)` packaging with `SHA256SUMS`.
 
 ### Changed
-- **Redesigned 4-Tab VFX Inspector UI** — organized around `Media`, `Color & Look`, `Overlays`, and `Output & Transcode` with responsive breakpoints, live timeline scrubbing, and fullscreen inspection.
+- **Redesigned 4-Tab VFX Inspector UI** — organized around `Sequence`, `Transcode`, `Overlays`, and `Advanced` with responsive breakpoints, live timeline scrubbing, and fullscreen inspection.
 - **Legacy Python Package Retained** — `src/renderkit/` remains available side-by-side as a legacy option while users transition to the native builds.
 
 ### Fixed
