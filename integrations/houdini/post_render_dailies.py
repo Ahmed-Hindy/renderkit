@@ -139,9 +139,7 @@ def _resolve_preset_codec(
 
     candidate_paths: list[Path] = [Path(preset_str)]
     search_roots = [
-        p.strip()
-        for p in env_map.get("RENDERKIT_PRESET_PATH", "").split(os.pathsep)
-        if p.strip()
+        p.strip() for p in env_map.get("RENDERKIT_PRESET_PATH", "").split(os.pathsep) if p.strip()
     ]
     repo_presets = Path(__file__).resolve().parent.parent.parent / "presets"
     search_roots.append(str(repo_presets))

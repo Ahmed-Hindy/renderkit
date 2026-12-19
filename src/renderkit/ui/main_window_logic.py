@@ -342,9 +342,11 @@ class MainWindowLogicMixin:
         logger.info("Settings reset to defaults.")
         QTimer.singleShot(
             3000,
-            lambda: self.progress_label.setText("Ready")
-            if self.progress_label.text() == "Settings reset to defaults"
-            else None,
+            lambda: (
+                self.progress_label.setText("Ready")
+                if self.progress_label.text() == "Settings reset to defaults"
+                else None
+            ),
         )
 
     def _on_keep_resolution_toggled(self, checked: bool) -> None:
