@@ -36,6 +36,7 @@ plugins:
 nav:
   - Home: index.md
   - Usage Guide: usage.md
+  - Native C++ Build: cpp-rewrite.md
   - Development: development.md
   - Contributing: contributing.md
   - API Reference:

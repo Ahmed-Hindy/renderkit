@@ -1,65 +1,73 @@
 # RenderKit
 
-RenderKit is a high-performance image-sequence to video toolkit for VFX workflows.
-The desktop app is the main end-user path; these docs focus on CLI automation, pipeline use, and API reference.
+RenderKit is a native C++20/Qt6 image-sequence and video toolkit for VFX workflows, with the legacy Python package (`src/renderkit/`) kept alongside it.
+The desktop app is the main end-user path; these docs focus on CLI automation, native builds, pipeline integration, and the legacy Python API reference.
 
 ## Where To Start
 
-- Use the project README for the desktop GUI workflow.
-- Use the [Usage Guide](usage.md) for CLI recipes and option tables.
-- Use the API reference when embedding RenderKit in another Python tool.
+- Use the project README for the desktop GUI workflow and release downloads.
+- Use the [Usage Guide](usage.md) for CLI recipes, studio presets, and option tables.
+- Use the [Native C++ Build Guide](cpp-rewrite.md) to build and test the C++20/Qt6 executable from source.
+- Use the API reference when embedding the legacy Python package in another tool.
 
 ## CLI Highlights
 
-- Convert EXR, TIFF, PNG, and JPEG sequences to MP4.
+- Convert EXR, TIFF, PNG, and JPEG sequences to MP4, MOV, or MKV.
 - Read common Houdini, Maya, and generic frame-pattern styles.
 - Recursively batch-convert sequence trees with CSV and JSONL manifests.
 - Replace source frame sequences with verified review MP4s and JSONL audit records.
-- Convert a single EXR layer/AOV or generate multi-AOV contact sheet movies.
-- Apply common color transforms for review output.
-- Add frame, layer, and FPS burn-ins.
-- Choose H.264, H.265, or AV1 codecs.
-- Profile conversions for pipeline tuning.
+- Ingest videos to OpenEXR plate sequences (`video-to-exr`), transcode videos (`transcode`), and generate scaled proxies (`proxy`).
+- Convert a single EXR layer/AOV or generate multi-AOV contact sheet movies and still grids.
+- Apply `$OCIO` Display/View transforms, built-in color presets, and Exposure/Gamma grading.
+- Add 6-zone HUD burn-ins, intro slates, text/tiled watermarks, and audio tracks.
+- Choose H.264, 10-bit H.265/HEVC (`hevc_10bit`), AV1 (`libaom-av1`, plus `libsvtav1` on Linux/macOS — Windows FFmpeg builds fall back to `libaom-av1`), ProRes (`prores_422`, `prores_hq`, `prores_4444`), or DNxHR codecs.
+- Share JSON studio presets via `--preset` and `RENDERKIT_PRESET_PATH`.
 
 ## Quick Commands
 
-Launch the desktop UI:
+Launch the desktop UI (native executable):
 
 ```bash
-uv run renderkit ui
+RenderKit ui
 ```
 
-Convert a sequence:
+Convert a sequence with a studio preset:
 
 ```bash
-uv run renderkit convert-exr-sequence render.%04d.exr output.mp4 --fps 24
+RenderKit convert-exr-sequence render.%04d.exr output.mp4 --fps 24 --preset studio_dailies
 ```
 
 Generate a multi-AOV contact sheet movie:
 
 ```bash
-uv run renderkit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet --cs-columns 4
+RenderKit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet --cs-columns 4
 ```
 
 Generate a still contact sheet:
 
 ```bash
-uv run renderkit contact-sheet render.%04d.exr contact_sheet.jpg --columns 4
+RenderKit contact-sheet render.%04d.exr contact_sheet.jpg --columns 4
+```
+
+Ingest a video to an EXR plate sequence:
+
+```bash
+RenderKit video-to-exr plate.mov plates/shot.%04d.exr --start-frame 1001
 ```
 
 Batch-convert all EXR sequences below a show or shot folder:
 
 ```bash
-uv run renderkit batch-convert ./shots --out _review_mp4s --fps 24 --overwrite
+RenderKit batch-convert ./shots --out _review_mp4s --fps 24 --overwrite
 ```
 
 Dry-run a safe replacement cleanup before deleting source frames:
 
 ```bash
-uv run renderkit replace-sequence-with-mp4 render.%04d.exr review.mp4 --verify --delete-source --dry-run
+RenderKit replace-sequence-with-mp4 render.%04d.exr review.mp4 --verify --delete-source --dry-run
 ```
 
-## Source Checkout
+## Legacy Python Source Checkout
 
 ```powershell
 git clone https://github.com/Ahmed-Hindy/renderkit.git
@@ -68,4 +76,4 @@ uv sync
 uv run renderkit --help
 ```
 
-RenderKit targets Python 3.13.x from VFX Platform CY2026.
+The legacy Python package targets Python 3.13.x from VFX Platform CY2026.

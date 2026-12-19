@@ -1,9 +1,20 @@
 # Usage Guide
 
 This page is the CLI-focused reference for power users, pipeline TDs, and automation.
-For the end-user desktop workflow, start with the README and launch the UI with `renderkit ui`.
+For the end-user desktop workflow, start with the README and launch the UI with `RenderKit ui` (or `renderkit ui` when using the legacy Python package).
 
 ## Install For CLI Use
+
+### Native Executable (Recommended)
+
+Download the latest native release archive for Windows, Linux, or macOS from GitHub Releases and add the extracted directory to `PATH` (or invoke the executable directly):
+
+```bash
+RenderKit --help        # Windows / macOS
+./renderkit --help      # Linux release bundle
+```
+
+### Legacy Python Package
 
 From a source checkout:
 
@@ -12,18 +23,22 @@ uv sync
 uv run renderkit --help
 ```
 
-If RenderKit is already installed or you are using a release build that adds the executable to `PATH`, use `renderkit` directly.
-
 ## Command Overview
 
+On Linux release bundles, substitute `./renderkit` for `RenderKit` so the launcher sets `LD_LIBRARY_PATH` for Qt plugins:
+
 ```bash
-renderkit --help
-renderkit ui
-renderkit convert-exr-sequence INPUT_PATTERN OUTPUT_PATH [OPTIONS]
-renderkit batch-convert ROOT [OPTIONS]
-renderkit replace-sequence-with-mp4 INPUT_PATTERN OUTPUT_MP4 [OPTIONS]
-renderkit batch-replace ROOT_PATH [OPTIONS]
-renderkit contact-sheet INPUT_PATTERN OUTPUT_PATH [OPTIONS]
+RenderKit --help
+RenderKit --version
+RenderKit ui [--input PATH] [--preset NAME_OR_PATH]
+RenderKit convert-exr-sequence INPUT_PATTERN OUTPUT_PATH [OPTIONS]
+RenderKit batch-convert ROOT [OPTIONS]
+RenderKit contact-sheet INPUT_PATTERN OUTPUT_PATH [OPTIONS]
+RenderKit replace-sequence-with-mp4 INPUT_PATTERN OUTPUT_MP4 [OPTIONS]
+RenderKit batch-replace ROOT_PATH [OPTIONS]
+RenderKit video-to-exr INPUT_VIDEO OUTPUT_PATTERN [OPTIONS]
+RenderKit transcode INPUT_VIDEO OUTPUT_PATH [OPTIONS]
+RenderKit proxy INPUT_PATH_OR_PATTERN OUTPUT_PATH [OPTIONS]
 ```
 
 `INPUT_PATTERN` accepts common sequence styles:
@@ -61,10 +76,10 @@ Set both width and height when overriding resolution:
 renderkit convert-exr-sequence render.%04d.exr output.mp4 --width 1920 --height 1080
 ```
 
-### Color Space Preset
+### Color Space, OCIO & Grading
 
 ```bash
-renderkit convert-exr-sequence render.%04d.exr output.mp4 --color-space linear_to_rec709
+RenderKit convert-exr-sequence render.%04d.exr output.mp4 --color-space linear_to_rec709
 ```
 
 Available presets:
@@ -73,14 +88,36 @@ Available presets:
 - `linear_to_rec709`
 - `srgb_to_linear`
 - `no_conversion`
+- `ocio_conversion`
 
-### Codec And Quality
-
-H.264 is the default. Use H.265 or AV1 when the review target supports it.
+For custom OpenColorIO Display/View transforms and Exposure/Gamma grading (native CLI):
 
 ```bash
-renderkit convert-exr-sequence render.%04d.exr output.mp4 --codec libx265 --quality 8
-renderkit convert-exr-sequence render.%04d.exr output.mp4 --codec libaom-av1 --quality 8
+RenderKit convert-exr-sequence render.%04d.exr output.mp4 \
+  --ocio-config /path/to/config.ocio \
+  --ocio-input-space "ACES - ACEScg" \
+  --ocio-display sRGB \
+  --ocio-view ACES \
+  --exposure 0.5 --gamma 1.0
+```
+
+### Studio Presets
+
+Load a built-in or custom JSON preset (`studio_dailies`, `editorial_prores422`, `client_review_watermarked`, or a path to any `.json` file), and override individual flags on top:
+
+```bash
+RenderKit convert-exr-sequence render.%04d.exr dailies.mp4 --preset studio_dailies --fps 24
+RenderKit convert-exr-sequence render.%04d.exr review.mp4 --preset client_review_watermarked --save-preset ./custom.json
+```
+
+### Codec, Quality & Audio
+
+H.264 (`libx264`) is the default. Use 10-bit H.265 (`hevc_10bit` / `libx265_10bit`), AV1 (`libaom-av1`, or `libsvtav1` on Linux/macOS — Windows FFmpeg builds fall back to `libaom-av1`), named Apple ProRes profiles (`prores_422`, `prores_hq`, `prores_4444` to select the 10-bit/12-bit input path), or Avid DNxHR (`dnxhr_hq`, `dnxhr_hqx`) as needed, and optionally mux an audio track:
+
+```bash
+RenderKit convert-exr-sequence render.%04d.exr output.mp4 --codec hevc_10bit --quality 8
+RenderKit convert-exr-sequence render.%04d.exr output.mp4 --codec libsvtav1 --quality 8
+RenderKit convert-exr-sequence render.%04d.exr editorial.mov --codec prores_422 --audio dialogue.wav
 ```
 
 `--quality` uses a 0-10 scale where 10 is highest quality.
@@ -88,19 +125,22 @@ renderkit convert-exr-sequence render.%04d.exr output.mp4 --codec libaom-av1 --q
 ### Specific EXR Layer
 
 ```bash
-renderkit convert-exr-sequence render.%04d.exr diffuse.mp4 --layer diffuse
+RenderKit convert-exr-sequence render.%04d.exr diffuse.mp4 --layer diffuse
 ```
 
-### Burn-ins
+### Burn-ins, Intro Slates & Watermarks
 
 ```bash
-renderkit convert-exr-sequence render.%04d.exr output.mp4 --burnin-frame --burnin-layer --burnin-fps
+RenderKit convert-exr-sequence render.%04d.exr output.mp4 \
+  --burnin-frame --burnin-layer --burnin-fps --burnin-zone bottom_left --burnin-opacity 45
 ```
 
-Tune the burn-in background:
+Add an intro slate and a tiled watermark for client review:
 
 ```bash
-renderkit convert-exr-sequence render.%04d.exr output.mp4 --burnin-frame --burnin-opacity 45
+RenderKit convert-exr-sequence render.%04d.exr client_review.mp4 \
+  --slate --slate-title "SH010 Comp" --slate-show "PROJ" --slate-shot "SH010" --slate-artist "Alex" \
+  --watermark "CONFIDENTIAL" --watermark-opacity 25 --watermark-tiled
 ```
 
 ### Multi-AOV Contact Sheet Movie
@@ -108,14 +148,14 @@ renderkit convert-exr-sequence render.%04d.exr output.mp4 --burnin-frame --burni
 Use contact-sheet mode on conversion when you want an MP4 grid of EXR layers/AOVs:
 
 ```bash
-renderkit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet --cs-columns 4
+RenderKit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet --cs-columns 4
 ```
 
 Useful grid controls:
 
 ```bash
-renderkit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet --cs-columns 3 --cs-thumb-width 512 --cs-padding 8
-renderkit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet --cs-no-labels
+RenderKit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet --cs-columns 3 --cs-thumb-width 512 --cs-padding 8
+RenderKit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet --cs-no-labels
 ```
 
 ### Still Contact Sheet
@@ -123,18 +163,40 @@ renderkit convert-exr-sequence render.%04d.exr contact_sheet.mp4 --contact-sheet
 Use the `contact-sheet` command when you want one image instead of a video:
 
 ```bash
-renderkit contact-sheet render.%04d.exr contact_sheet.jpg --columns 4 --thumb-width 512
+RenderKit contact-sheet render.%04d.exr contact_sheet.jpg --columns 4 --thumb-width 512
 ```
 
 Frame-range and layer filters work here too:
 
 ```bash
-renderkit contact-sheet render.%04d.exr contact_sheet.jpg --layer diffuse --start-frame 1001 --end-frame 1012
+RenderKit contact-sheet render.%04d.exr contact_sheet.jpg --layer diffuse --start-frame 1001 --end-frame 1012
 ```
 
-### Profiling
+### Video To EXR Plate Ingest
 
-For one-off profiling:
+Ingest a video file into a half-float (default) or full-float (`--full-float`) OpenEXR plate sequence:
+
+```bash
+RenderKit video-to-exr plate.mov plates/shot.%04d.exr --start-frame 1001 --compression zip
+```
+
+### Video Transcode & Proxies
+
+Transcode a video with optional scaling, OCIO grading, watermark, and audio preservation:
+
+```bash
+RenderKit transcode master.mov review.mp4 --codec libx264 --quality 8 --watermark "REVIEW" --overwrite
+```
+
+Generate a quick scaled proxy from either a video file or an image sequence:
+
+```bash
+RenderKit proxy master.mov proxy_half.mp4 --scale 0.5 --burnin --overwrite
+```
+
+### Profiling (Legacy Python CLI)
+
+For one-off profiling with the legacy Python CLI:
 
 ```bash
 renderkit convert-exr-sequence render.%04d.exr output.mp4 --fps 24 --profile
@@ -157,7 +219,7 @@ $shots = Get-ChildItem .\shots -Directory
 foreach ($shot in $shots) {
     $pattern = Join-Path $shot.FullName "render.%04d.exr"
     $output = Join-Path $shot.FullName "review.mp4"
-    uv --native-tls run renderkit convert-exr-sequence $pattern $output --fps 24 --overwrite --no-progress
+    RenderKit convert-exr-sequence $pattern $output --fps 24 --overwrite --no-progress
 }
 ```
 
@@ -192,11 +254,12 @@ write the same MP4 path in one run, RenderKit appends a numeric suffix such as `
 Default manifests:
 
 - `_review_mp4s/renderkit_batch_manifest.csv`
-- `_review_mp4s/renderkit_batch_results.jsonl`
+- **Native CLI**: `_review_mp4s/renderkit_batch_manifest.json` (JSON array written after the batch finishes; configured via `--manifest-json`, does not accept `--manifest-jsonl`)
+- **Legacy Python CLI**: `_review_mp4s/renderkit_batch_results.jsonl` (line-delimited JSON stream; configured via `--manifest-jsonl`)
 
 Each manifest record includes the source pattern, output path, frame count, frame range, output
-size, status, and error text. Use the JSONL file for automation that tails results while a batch is
-running, and the CSV file for review in spreadsheets or asset-management tools.
+size, status, and error text. Use the JSON/JSONL file for automation and the CSV file for review
+in spreadsheets or asset-management tools.
 
 ### Verify Review MP4s
 
@@ -365,7 +428,8 @@ calls or stage renamed MP4s in `--mp4-dir`.
 | `--layer` | EXR layer/AOV to extract. | None |
 | `--overwrite` | Overwrite output files if they exist. | `False` |
 | `--manifest-csv` | CSV manifest path. Relative paths resolve under `ROOT`. | `OUTPUT_DIR/renderkit_batch_manifest.csv` |
-| `--manifest-jsonl` | JSONL results path. Relative paths resolve under `ROOT`. | `OUTPUT_DIR/renderkit_batch_results.jsonl` |
+| `--manifest-json` | JSON array manifest path written on completion (native CLI). | `OUTPUT_DIR/renderkit_batch_manifest.json` |
+| `--manifest-jsonl` | JSONL results stream path (legacy Python CLI only). | `OUTPUT_DIR/renderkit_batch_results.jsonl` |
 | `--no-progress` | Disable progress bars for stable captured logs. | `False` |
 
 ## `replace-sequence-with-mp4` Options
@@ -406,35 +470,89 @@ calls or stage renamed MP4s in `--mp4-dir`.
 | `--end-frame` | End frame number. | Last frame |
 | `--overwrite` | Overwrite output file if it exists. | `False` |
 
+## `video-to-exr` Options (Native CLI)
+
+| Option | Description | Default |
+|---|---|---|
+| `INPUT_VIDEO` | Source video file to ingest. | Required |
+| `OUTPUT_PATTERN` | Output OpenEXR frame pattern (e.g. `plates/shot.%04d.exr`). | Required |
+| `--start-frame` | Starting output frame number. | `1001` |
+| `--source-start` | First source video frame index to decode. | `0` |
+| `--source-end` | Last source video frame index to decode. | Last frame |
+| `--compression` | EXR compression (`dwaa`, `zip`, `zips`, `piz`, `none`, etc.). Pass `--compression zip` explicitly for ZIP. | `dwaa` |
+| `--full-float` (`--float32`) | Write 32-bit float EXRs instead of 16-bit half-float. | `False` |
+| `--ocio-config` (`--ocio`) | Path to a custom OCIO config file. | `$OCIO` or bundled |
+| `--input-space` | Input color space name for OCIO conversion. When both `--input-space` and `--output-space` are omitted, decoded frames convert from `sRGB` to `Linear`. | `sRGB` |
+| `--output-space` | Output color space name for EXR plates. When both `--input-space` and `--output-space` are omitted, decoded frames convert from `sRGB` to `Linear`. | `Linear` |
+| `--overwrite` | Overwrite existing EXR frames. | `False` |
+
+## `transcode` Options (Native CLI)
+
+| Option | Description | Default |
+|---|---|---|
+| `INPUT_VIDEO` | Source video file. | Required |
+| `OUTPUT_PATH` | Output video file path. | Required |
+| `--preset` | Studio JSON preset name or file path. | None |
+| `--codec` | Output codec (`libx264`, `libx265`, `hevc_10bit`, `libaom-av1`, `libsvtav1`, `prores_422`, `prores_hq`, `prores_4444`, `dnxhr_hq`, `dnxhr_hqx`). | `libx264` |
+| `--quality` | Visual quality on a 0-10 scale. | `10` |
+| `--bitrate` | Explicit target bitrate in kbps. | Auto |
+| `--fps` | Override output frame rate. | Source FPS |
+| `--width` / `--height` | Output resolution override. | Source resolution |
+| `--start-frame` / `--end-frame` | Frame range trim. | Full video |
+| `--no-audio` | Strip source audio stream. | `False` |
+| `--color-space` | Built-in preset or `ocio_conversion`. | `no_conversion` |
+| `--ocio-config` / `--ocio-input-space` / `--ocio-display` / `--ocio-view` / `--ocio-output-space` | Custom OCIO config and Display/View or space-to-space transform. | None |
+| `--exposure` / `--gamma` | Exposure (stops) and gamma grading adjustments. | `0.0` / `1.0` |
+| `--watermark` / `--watermark-opacity` / `--watermark-tiled` | Optional text watermark overlay. | None |
+| `--overwrite` | Overwrite output file if it exists. | `False` |
+
+## `proxy` Options (Native CLI)
+
+| Option | Description | Default |
+|---|---|---|
+| `INPUT_PATH_OR_PATTERN` | Source video file or image sequence pattern. | Required |
+| `OUTPUT_PATH` | Output proxy video path (or pass `--output`). | Required |
+| `--scale` | Resolution scale factor (e.g. `0.5` for half-res). | `0.5` |
+| `--width` | Explicit target width (preserves aspect ratio). | None |
+| `--codec` | Output codec. | `libx264` |
+| `--quality` | Visual quality on a 0-10 scale. | `6` |
+| `--burnin` | Burn in frame/FPS HUD on the proxy. | `False` |
+| `--watermark` | Optional watermark text. | None |
+| `--overwrite` | Overwrite output file if it exists. | `False` |
+
 ## Environment Variables
 
-- `IMAGEIO_FFMPEG_EXE`: Path to a custom ffmpeg binary; overrides the bundled or PATH ffmpeg.
+- `OCIO`: Path to a studio OpenColorIO `config.ocio` file (used by the native app when `--ocio-config` is not specified; falls back to the bundled config).
+- `RENDERKIT_PRESET_PATH`: Path list (`;` on Windows, `:` on Linux/macOS) searched when resolving `--preset <name>`.
+- `IMAGEIO_FFMPEG_EXE`: Path to a custom `ffmpeg` binary; overrides the bundled or `PATH` `ffmpeg`.
 - `RENDERKIT_FFMPEG_LOG`: FFmpeg report logging. Use `0` to disable, `1` for a temp log, or a full file path.
-- `RENDERKIT_PROFILE`: Enable cProfile output for UI/CLI when set to `1`, `true`, or `yes`.
-- `RENDERKIT_PROFILE_OUT`: Output `.prof` path or directory.
+- `RENDERKIT_PROFILE`: Enable cProfile output for the legacy Python UI/CLI when set to `1`, `true`, or `yes`.
+- `RENDERKIT_PROFILE_OUT`: Output `.prof` path or directory (legacy Python CLI).
 - `RENDERKIT_LOG_PATH`: Override RenderKit log file path.
 - `RENDERKIT_LOG_LEVEL`: Logging level, such as `DEBUG`, `INFO`, or `WARNING`.
-- `QT_BACKEND`: Force a Qt backend. PySide6 is the supported backend.
+- `QT_BACKEND`: Force a Qt backend for the legacy Python UI (`PySide6`).
 
 ## Operational Notes
 
 - FPS auto-detection logs a warning when metadata probing is unavailable or image metadata cannot
   be read, then falls back to the configured/default FPS behavior.
-- OCIO conversions use RenderKit's bundled OCIO config.
+- In the native app, OCIO conversions honor `--ocio-config` and `$OCIO`, falling back to RenderKit's
+  bundled OCIO config when unset.
 - OCIO conversion failures include diagnostics in the RenderKit log, including role and color-space
   resolution details, available color-space samples, and bundled LUT/config checks where possible.
 
 ## Desktop UI From The CLI
 
 ```bash
-renderkit ui
+RenderKit ui
+RenderKit ui --input render.%04d.exr --preset studio_dailies
 ```
 
-The hidden `renderkit gui` alias also launches the desktop UI for older scripts, but `renderkit ui` is the public command.
+The hidden `gui` alias also launches the desktop UI for older scripts, but `ui` is the public command.
 
-## Python API
+## Legacy Python API
 
-Use the API when integrating RenderKit into another tool instead of shelling out.
+Use the legacy Python API (`src/renderkit/`) when integrating RenderKit into a Python tool instead of shelling out to the native CLI.
 
 ```python
 from renderkit import RenderKit
