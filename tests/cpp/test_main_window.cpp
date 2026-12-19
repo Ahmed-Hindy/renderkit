@@ -151,6 +151,9 @@ int main(int argc, char **argv) try {
         auto *quality = window.findChild<QSlider *>("quality_slider");
         check(layer && sheet && width && keep && quality);
         auto *output = window.findChild<QLineEdit *>("output_path_edit");
+        auto *progress_status = window.findChild<QLabel *>("ProgressStatusLabel");
+        check(progress_status && !progress_status->isHidden() &&
+              progress_status->text() == "Ready");
         QPushButton *play = nullptr;
         QPushButton *folder = nullptr;
         for (auto *button : window.findChildren<QPushButton *>()) {
@@ -161,18 +164,23 @@ int main(int argc, char **argv) try {
         }
         check(output && play && folder);
         output->setText(settings_dir.filePath("missing.mp4"));
-        check(!play->isEnabled() && !folder->isEnabled());
+        check(!play->isEnabled() && !folder->isEnabled() && play->isHidden() && folder->isHidden());
+        check(output->property("validationState").toString() == "valid");
         output->setText(settings_dir.path());
         check(!play->isEnabled() && !folder->isEnabled());
         QFile video(settings_dir.filePath("existing.mp4"));
         check(video.open(QIODevice::WriteOnly));
         video.close();
         output->setText(video.fileName());
-        check(play->isEnabled() && folder->isEnabled());
+        check(play->isEnabled() && folder->isEnabled() && !play->isHidden() && !folder->isHidden());
+        auto *cs_cols = window.findChild<QSpinBox *>("cs_columns_spin");
+        check(cs_cols && !cs_cols->isEnabled() &&
+              cs_cols->toolTip().contains("Enable Contact Sheet"));
         sheet->setChecked(true);
-        check(!layer->isEnabled());
+        check(!layer->isEnabled() && cs_cols->isEnabled() &&
+              cs_cols->toolTip().contains("columns"));
         sheet->setChecked(false);
-        check(!layer->isEnabled());
+        check(!layer->isEnabled() && !cs_cols->isEnabled());
         keep->setChecked(false);
         width->setValue(1000);
         quality->setValue(7);

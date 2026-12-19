@@ -217,6 +217,7 @@ PreviewWidget::PreviewWidget(QWidget *parent) : QWidget(parent) {
 
     image_label_ = new QLabel("No preview", container);
     image_label_->setAlignment(Qt::AlignCenter);
+    image_label_->setWordWrap(true);
     image_label_->setMinimumSize(240, 180);
     image_label_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     image_label_->setScaledContents(false);
@@ -229,23 +230,12 @@ PreviewWidget::PreviewWidget(QWidget *parent) : QWidget(parent) {
     container_layout->addWidget(image_label_);
     layout->addWidget(container);
 
-    const QString overlay_style = "QPushButton {"
-                                  "  background-color: rgba(45, 45, 45, 0.7);"
-                                  "  border: 1px solid #555;"
-                                  "  border-radius: 4px;"
-                                  "}"
-                                  "QPushButton:hover {"
-                                  "  background-color: rgba(60, 60, 60, 0.9);"
-                                  "  border-color: #0078d4;"
-                                  "}";
-
     IconManager icons;
     expand_ = new QPushButton(container);
     expand_->setObjectName("PreviewExpandButton");
     expand_->setFixedSize(30, 30);
     expand_->setToolTip("Fullscreen Preview");
     expand_->setCursor(Qt::PointingHandCursor);
-    expand_->setStyleSheet(overlay_style);
     expand_->setIcon(tint_icon(icons.icon("scan"), QColor("#e4e4e7")));
     export_ = new QPushButton(container);
     export_->setObjectName("PreviewExportButton");

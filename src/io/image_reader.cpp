@@ -81,10 +81,18 @@ std::optional<double> metadata_fps(const OIIO::ImageSpec &spec) {
             if (attr->type().basevalues() * attr->nvalues() >= 2) {
                 auto ratio = [attr](auto sample) -> std::optional<double> {
                     using T = decltype(sample);
+#if OIIO_VERSION_MAJOR >= 3
                     const auto values = attr->as_cspan<T>();
                     if (values.size() < 2 || values[1] == 0)
                         return {};
                     return static_cast<double>(values[0]) / static_cast<double>(values[1]);
+#else
+                    const auto *values = static_cast<const T *>(attr->data());
+                    const auto count = attr->type().basevalues() * attr->nvalues();
+                    if (!values || count < 2 || values[1] == 0)
+                        return {};
+                    return static_cast<double>(values[0]) / static_cast<double>(values[1]);
+#endif
                 };
                 std::optional<double> value;
                 switch (attr->type().basetype) {
@@ -131,16 +139,27 @@ FileInfo OIIOReader::get_file_info(const std::filesystem::path &path) const {
     info.height = first.height;
     info.channels = first.nchannels;
     info.fps = metadata_fps(first);
+    std::optional<std::string> fallback_color_space;
     for (auto key : constants::kColorSpaceMetadataKeys) {
         auto *attr = first.find_attribute(std::string(key));
         if (attr) {
             auto value = trim(attr->get_string());
             if (!value.empty()) {
+                std::string lower = value;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (key == "oiio:ColorSpace" && lower == "linear") {
+                    if (!fallback_color_space)
+                        fallback_color_space = value;
+                    continue;
+                }
                 info.color_space = value;
                 break;
             }
         }
     }
+    if (!info.color_space)
+        info.color_space = fallback_color_space;
     std::set<std::string> layers;
     int count = 0;
     OIIO::ImageSpec spec;

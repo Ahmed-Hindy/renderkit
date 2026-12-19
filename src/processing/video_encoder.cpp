@@ -222,7 +222,11 @@ void VideoEncoder::write_frame(const OIIO::ImageBuf &frame) {
     std::vector<unsigned char> bytes(static_cast<size_t>(width_) * height_ * 3);
     const auto &spec = image.spec();
     OIIO::ROI roi(spec.x, spec.x + width_, spec.y, spec.y + height_, spec.z, spec.z + 1, 0, 3);
+#if OIIO_VERSION_MAJOR >= 3
     if (!image.get_pixels(roi, OIIO::span<unsigned char>(bytes.data(), bytes.size())))
+#else
+    if (!image.get_pixels(roi, OIIO::TypeDesc::UINT8, bytes.data()))
+#endif
         throw VideoEncodingError("Could not extract RGB frame: " + image.geterror());
     const auto written = process_.write(reinterpret_cast<const char *>(bytes.data()),
                                         static_cast<qint64>(bytes.size()));

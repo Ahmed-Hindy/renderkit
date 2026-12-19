@@ -217,7 +217,7 @@ class MainWindowUiMixin:
     def _apply_compact_mode(self):
         """Apply compact layout for small windows."""
         if self.main_splitter:
-            self.main_splitter.setSizes([600, 400])
+            self.main_splitter.setSizes([390, 390])
         if self.left_splitter:
             self.left_splitter.setSizes([420, 120])
 
@@ -249,30 +249,35 @@ class MainWindowUiMixin:
         # Tab Widget for Inspector Sections
         self.settings_tabs = QTabWidget()
         self.settings_tabs.setObjectName("SettingsTabs")
+        self.settings_tabs.setUsesScrollButtons(False)
+
+        def _make_scroll() -> QScrollArea:
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            return scroll
 
         # Tab 1: Sequence / Source
-        seq_scroll = QScrollArea()
-        seq_scroll.setWidgetResizable(True)
-        seq_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        seq_scroll = _make_scroll()
         seq_container = QWidget()
+        seq_container.setMinimumWidth(0)
         seq_container.setLayout(self._create_input_sequence_content())
         seq_scroll.setWidget(seq_container)
         self.settings_tabs.addTab(seq_scroll, "Sequence")
 
         # Tab 2: Transcode / Output
-        out_scroll = QScrollArea()
-        out_scroll.setWidgetResizable(True)
-        out_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        out_scroll = _make_scroll()
         out_container = QWidget()
+        out_container.setMinimumWidth(0)
         out_container.setLayout(self._create_output_content())
         out_scroll.setWidget(out_container)
         self.settings_tabs.addTab(out_scroll, "Transcode")
 
         # Tab 3: Overlays & Contact Sheet
-        overlay_scroll = QScrollArea()
-        overlay_scroll.setWidgetResizable(True)
-        overlay_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        overlay_scroll = _make_scroll()
         overlay_container = QWidget()
+        overlay_container.setMinimumWidth(0)
         overlay_layout = QVBoxLayout(overlay_container)
         overlay_layout.setContentsMargins(4, 4, 4, 4)
         overlay_layout.setSpacing(8)
@@ -293,10 +298,9 @@ class MainWindowUiMixin:
         self.settings_tabs.addTab(overlay_scroll, "Overlays")
 
         # Tab 4: Advanced
-        adv_scroll = QScrollArea()
-        adv_scroll.setWidgetResizable(True)
-        adv_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        adv_scroll = _make_scroll()
         adv_container = QWidget()
+        adv_container.setMinimumWidth(0)
         adv_container.setLayout(self._create_advanced_content())
         adv_scroll.setWidget(adv_container)
         self.settings_tabs.addTab(adv_scroll, "Advanced")
@@ -396,10 +400,10 @@ class MainWindowUiMixin:
         layout.setContentsMargins(6, 8, 6, 8)
 
         grid_layout = QGridLayout()
-        grid_layout.setSpacing(10)
-        grid_layout.setColumnStretch(1, 0)
-        grid_layout.setColumnStretch(2, 0)
-        grid_layout.setColumnStretch(3, 1)
+        grid_layout.setHorizontalSpacing(8)
+        grid_layout.setVerticalSpacing(10)
+        grid_layout.setColumnStretch(0, 0)
+        grid_layout.setColumnStretch(1, 1)
 
         def _row_layout(spacing: int = 6) -> QHBoxLayout:
             row = QHBoxLayout()
@@ -407,7 +411,7 @@ class MainWindowUiMixin:
             row.setSpacing(spacing)
             return row
 
-        align_left = _QT_ALIGN_LEFT
+        align_top_left = _QT_ALIGN_LEFT | qt_enum("AlignmentFlag", "AlignTop")
 
         # Output file path
         output_path_layout = QHBoxLayout()
@@ -423,11 +427,16 @@ class MainWindowUiMixin:
         self.browse_output_btn.setIcon(icon_manager.get_icon("browse"))
         output_path_layout.addWidget(self.browse_output_btn)
         grid_layout.addWidget(QLabel("Output File:"), 0, 0)
-        grid_layout.addLayout(output_path_layout, 0, 1, 1, 3)
+        grid_layout.addLayout(output_path_layout, 0, 1)
 
         # Frame Range
+        frame_range_cell = QVBoxLayout()
+        frame_range_cell.setContentsMargins(0, 0, 0, 0)
+        frame_range_cell.setSpacing(4)
+
         frame_range_layout = _row_layout()
         self.start_frame_spin = NoWheelSpinBox()
+        self.start_frame_spin.setMinimumWidth(84)
         self.start_frame_spin.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.start_frame_spin.setMinimum(1)
         self.start_frame_spin.setMaximum(999999)
@@ -436,46 +445,53 @@ class MainWindowUiMixin:
         frame_range_layout.addWidget(self.start_frame_spin)
 
         self.end_frame_spin = NoWheelSpinBox()
+        self.end_frame_spin.setMinimumWidth(84)
         self.end_frame_spin.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.end_frame_spin.setMinimum(1)
         self.end_frame_spin.setMaximum(999999)
         self.end_frame_spin.setValue(1)
         frame_range_layout.addWidget(QLabel("End:"))
         frame_range_layout.addWidget(self.end_frame_spin)
+        frame_range_layout.addStretch(1)
+        frame_range_cell.addLayout(frame_range_layout)
 
         self.keep_source_frame_range_check = QCheckBox("Keep source range")
         self.keep_source_frame_range_check.setChecked(True)
         self.keep_source_frame_range_check.toggled.connect(self._on_keep_frame_range_toggled)
+        frame_range_cell.addWidget(self.keep_source_frame_range_check)
 
-        grid_layout.addWidget(QLabel("Frame Range:"), 1, 0)
-        grid_layout.addLayout(frame_range_layout, 1, 1, alignment=align_left)
-        grid_layout.addWidget(self.keep_source_frame_range_check, 1, 2, alignment=align_left)
-
-        stretch_spacer = QWidget()
-        stretch_spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        grid_layout.addWidget(stretch_spacer, 1, 3, 3, 1)
+        grid_layout.addWidget(QLabel("Frame Range:"), 1, 0, alignment=align_top_left)
+        grid_layout.addLayout(frame_range_cell, 1, 1)
 
         # Frame Rate
         self.fps_spin = NoWheelDoubleSpinBox()
+        self.fps_spin.setMinimumWidth(104)
         self.fps_spin.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.fps_spin.setRange(0.01, 120.0)
         self.fps_spin.setDecimals(3)
         self.fps_spin.setValue(24.0)
         self.fps_spin.setSuffix(" fps")
-        fps_layout = _row_layout()
-        fps_layout.addWidget(self.fps_spin)
 
         self.keep_source_fps_check = QCheckBox("Keep source FPS")
         self.keep_source_fps_check.setChecked(True)
         self.keep_source_fps_check.toggled.connect(self._on_keep_source_fps_toggled)
 
+        fps_layout = _row_layout(10)
+        fps_layout.addWidget(self.fps_spin)
+        fps_layout.addWidget(self.keep_source_fps_check)
+        fps_layout.addStretch(1)
+
         grid_layout.addWidget(QLabel("Frame Rate:"), 2, 0)
-        grid_layout.addLayout(fps_layout, 2, 1, alignment=align_left)
-        grid_layout.addWidget(self.keep_source_fps_check, 2, 2, alignment=align_left)
+        grid_layout.addLayout(fps_layout, 2, 1)
 
         # Resolution
+        resolution_cell = QVBoxLayout()
+        resolution_cell.setContentsMargins(0, 0, 0, 0)
+        resolution_cell.setSpacing(4)
+
         resolution_layout = _row_layout()
         self.width_spin = NoWheelSpinBox()
+        self.width_spin.setMinimumWidth(92)
         self.width_spin.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.width_spin.setMinimum(1)
         self.width_spin.setMaximum(7680)
@@ -495,6 +511,7 @@ class MainWindowUiMixin:
         resolution_layout.addWidget(self.aspect_link_btn)
 
         self.height_spin = NoWheelSpinBox()
+        self.height_spin.setMinimumWidth(92)
         self.height_spin.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.height_spin.setMinimum(1)
         self.height_spin.setMaximum(4320)
@@ -502,14 +519,16 @@ class MainWindowUiMixin:
         self.height_spin.setSuffix(" px")
         resolution_layout.addWidget(QLabel("H:"))
         resolution_layout.addWidget(self.height_spin)
+        resolution_layout.addStretch(1)
+        resolution_cell.addLayout(resolution_layout)
 
         self.keep_resolution_check = QCheckBox("Keep source resolution")
         self.keep_resolution_check.setChecked(True)
         self.keep_resolution_check.toggled.connect(self._on_keep_resolution_toggled)
+        resolution_cell.addWidget(self.keep_resolution_check)
 
-        grid_layout.addWidget(QLabel("Resolution:"), 3, 0)
-        grid_layout.addLayout(resolution_layout, 3, 1, alignment=align_left)
-        grid_layout.addWidget(self.keep_resolution_check, 3, 2, alignment=align_left)
+        grid_layout.addWidget(QLabel("Resolution:"), 3, 0, alignment=align_top_left)
+        grid_layout.addLayout(resolution_cell, 3, 1)
 
         layout.addLayout(grid_layout)
 
@@ -519,11 +538,15 @@ class MainWindowUiMixin:
         self._set_form_growth_policy(codec_form)
 
         self.codec_combo = NoWheelComboBox()
+        self.codec_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.codec_combo.setMinimumWidth(0)
         self._populate_codecs()
         codec_form.addRow("Video Codec:", self.codec_combo)
 
         quality_layout = QHBoxLayout()
+        quality_layout.setSpacing(8)
         self.quality_slider = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.quality_slider.setMinimumWidth(80)
         self.quality_slider.setRange(0, 10)
         self.quality_slider.setValue(10)
         self.quality_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
@@ -532,7 +555,7 @@ class MainWindowUiMixin:
 
         self.quality_label = QLabel("10 (Max)")
         self.quality_label.setObjectName("QualityLabel")
-        self.quality_label.setFixedWidth(70)
+        self.quality_label.setMinimumWidth(68)
 
         quality_layout.addWidget(self.quality_slider, 1)
         quality_layout.addWidget(self.quality_label)
@@ -760,9 +783,15 @@ class MainWindowUiMixin:
         self.progress_bar.setMinimum(0)
         self.progress_bar.setMaximum(100)
         self.progress_bar.setTextVisible(True)
-        self.progress_bar.setMinimumWidth(200)
-        self.progress_bar.setMaximumWidth(1040)
-        layout.addWidget(self.progress_bar)
+        self.progress_bar.setMinimumWidth(180)
+        self.progress_bar.setMaximumWidth(480)
+        self.progress_bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        layout.addWidget(self.progress_bar, 1)
+
+        self.progress_label = QLabel("Ready")
+        self.progress_label.setObjectName("ProgressStatusLabel")
+        self.progress_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        layout.addWidget(self.progress_label)
 
         layout.addStretch(1)
 
@@ -801,8 +830,6 @@ class MainWindowUiMixin:
         # Retain hidden helper objects for logic compatibility
         self.progress_status_icon = QLabel()
         self.progress_status_icon.setVisible(False)
-        self.progress_label = QLabel("Ready")
-        self.progress_label.setVisible(False)
         self.cancel_btn = QPushButton("Quit")
         self.cancel_btn.setVisible(False)
 

@@ -25,8 +25,13 @@ QImage preview_image(const OIIO::ImageBuf &buffer) {
         throw std::runtime_error("Could not allocate preview image");
     const OIIO::ROI region(spec.x, spec.x + spec.width, spec.y, spec.y + spec.height, spec.z,
                            spec.z + 1, 0, channels);
+#if OIIO_VERSION_MAJOR >= 3
     OIIO::span<unsigned char> pixels(image.bits(), static_cast<size_t>(image.sizeInBytes()));
     if (!clamped.get_pixels(region, pixels, channels, image.bytesPerLine()))
+#else
+    if (!clamped.get_pixels(region, OIIO::TypeDesc::UINT8, image.bits(), channels,
+                            image.bytesPerLine()))
+#endif
         throw std::runtime_error("Could not extract preview pixels: " + clamped.geterror());
     return image;
 }

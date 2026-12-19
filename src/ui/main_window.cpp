@@ -48,6 +48,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <spdlog/spdlog.h>
 #include <tuple>
 
 namespace rk {
@@ -56,16 +57,42 @@ struct UiLogState {
     QPlainTextEdit *target = nullptr;
 };
 namespace {
+void polish_validation_widget(QWidget *widget, const QString &state) {
+    if (!widget)
+        return;
+    widget->setProperty("validationState", state);
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+    widget->update();
+}
 void set_validation_state(QComboBox *input, const QString &state) {
-    for (QWidget *widget :
-         {static_cast<QWidget *>(input), static_cast<QWidget *>(input->lineEdit())}) {
-        if (!widget)
-            continue;
-        widget->setProperty("validationState", state);
-        widget->style()->unpolish(widget);
-        widget->style()->polish(widget);
-        widget->update();
+    polish_validation_widget(input, state);
+    polish_validation_widget(input ? input->lineEdit() : nullptr, state);
+}
+void set_validation_state(QLineEdit *edit, const QString &state) {
+    polish_validation_widget(edit, state);
+}
+void update_contact_sheet_tooltips(QSpinBox *columns, QSpinBox *padding, bool enabled) {
+    if (enabled) {
+        columns->setToolTip("Number of columns in the contact sheet grid.");
+        padding->setToolTip("Padding in pixels between contact sheet tiles.");
+    } else {
+        const QString reason = "Enable Contact Sheet mode to configure grid settings.";
+        columns->setToolTip(reason);
+        padding->setToolTip(reason);
     }
+}
+void log_info(const std::string &message) {
+    if (auto logger = spdlog::get("renderkit"))
+        logger->info("{}", message);
+}
+void log_warn(const std::string &message) {
+    if (auto logger = spdlog::get("renderkit"))
+        logger->warn("{}", message);
+}
+void log_error(const std::string &message) {
+    if (auto logger = spdlog::get("renderkit"))
+        logger->error("{}", message);
 }
 bool supported_image(const std::filesystem::path &path) {
     auto extension = path_to_utf8(path.extension());
@@ -95,11 +122,17 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
             std::lock_guard lock(state->mutex);
             if (auto *target = state->target) {
                 const auto text = QString::fromUtf8(line.data(), static_cast<int>(line.size()));
-                QMetaObject::invokeMethod(
-                    target, [target, text] { target->appendPlainText(text); },
-                    Qt::QueuedConnection);
+                if (QThread::currentThread() == target->thread())
+                    target->appendPlainText(text);
+                else
+                    QMetaObject::invokeMethod(
+                        target, [target, text] { target->appendPlainText(text); },
+                        Qt::QueuedConnection);
             }
         });
+        log_info("Using bundled OCIO config: " + path_to_utf8(ocio_path()));
+        if (!tray_)
+            log_info("System tray is not available; skipping tray icon setup.");
     } catch (const std::exception &) {
         log_->appendPlainText("Could not initialize file logging");
     }
@@ -196,6 +229,7 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
                                         (layer_->count() == 1 && layer_->itemText(0) != "RGBA")));
         columns_->setEnabled(enabled);
         padding_->setEnabled(enabled);
+        update_contact_sheet_tooltips(columns_, padding_, enabled);
         if (enabled)
             sheet_group_->set_expanded(true);
         request_preview();
@@ -278,7 +312,12 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
         aspect_ratio_ = 1920.0 / 1080.0;
         codec_->setCurrentIndex(0);
         save_settings();
-        statusBar()->showMessage("Settings reset to defaults", 3000);
+        progress_label_->setText("Settings reset to defaults");
+        log_info("Settings reset to defaults.");
+        QTimer::singleShot(3000, this, [this] {
+            if (!conversion_ && progress_label_->text() == "Settings reset to defaults")
+                progress_label_->setText("Ready");
+        });
     });
     convert_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return));
     auto *cancel_shortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
@@ -292,6 +331,7 @@ MainWindow::MainWindow(const QString &initial_path, QWidget *parent) : QMainWind
     aspect_link_->setDisabled(keep_resolution_->isChecked());
     columns_->setEnabled(sheet_->isChecked());
     padding_->setEnabled(sheet_->isChecked());
+    update_contact_sheet_tooltips(columns_, padding_, sheet_->isChecked());
     for (QWidget *widget :
          QList<QWidget *>{burnin_frame_, burnin_layer_, burnin_fps_, font_size_, opacity_})
         widget->setEnabled(burnin_->isChecked());
@@ -383,7 +423,9 @@ void MainWindow::load_sequence(const QString &input) {
             if (generation != sequence_generation_)
                 return;
             sequence_ = sequence;
-            log_->appendPlainText("Loaded sequence: " + pattern_text);
+            log_info("Loaded sequence: " + pattern_text.toStdString());
+            log_info("Sequence detected: " + std::to_string(sequence_->frame_numbers.size()) +
+                     " frames");
             source_fps_ = info.fps;
             {
                 QSignalBlocker blocker(color_);
@@ -425,6 +467,9 @@ void MainWindow::load_sequence(const QString &input) {
                         color_->setItemData(index, true, Qt::UserRole + 2);
                     }
                     color_->setCurrentIndex(index);
+                    log_info("Auto-detected Color Space from metadata: " + *info.color_space);
+                } else {
+                    log_info("No specific Color Space metadata found.");
                 }
             }
             set_validation_state(input_, "valid");
@@ -461,9 +506,16 @@ void MainWindow::load_sequence(const QString &input) {
                 aspect_ratio_ = info.width / double(info.height);
                 width_->setValue(info.width);
                 height_->setValue(info.height);
+                log_info("Auto-detected resolution from metadata: " + std::to_string(info.width) +
+                         "x" + std::to_string(info.height));
             }
-            if (info.fps)
+            if (info.fps) {
                 fps_->setValue(*info.fps);
+                log_info("Auto-detected FPS from metadata: " +
+                         QString::number(*info.fps, 'g', 6).toStdString());
+            } else {
+                log_info("No FPS information found in metadata.");
+            }
             layer_->blockSignals(true);
             layer_->clear();
             for (const auto &name : info.layers)
@@ -471,10 +523,18 @@ void MainWindow::load_sequence(const QString &input) {
             if (layer_->count() == 0)
                 layer_->addItem("RGBA");
             layer_->blockSignals(false);
+            if (layer_->count() > 1)
+                log_info("Found " + std::to_string(layer_->count()) + " layers.");
+            const int max_cols = std::max(1, layer_->count());
             const auto old_columns = columns_->value();
-            columns_->setMaximum(layer_->count());
-            if (old_columns == ContactSheetConfig{}.columns)
-                columns_->setValue(static_cast<int>(std::ceil(std::sqrt(layer_->count()))));
+            columns_->setMaximum(max_cols);
+            if (old_columns > max_cols)
+                columns_->setValue(max_cols);
+            else if (old_columns == ContactSheetConfig{}.columns) {
+                const int suggested =
+                    max_cols <= 3 ? max_cols : static_cast<int>(std::ceil(std::sqrt(max_cols)));
+                columns_->setValue(std::clamp(suggested, 1, max_cols));
+            }
             timeline_->setEnabled(true);
             timeline_widget_->show();
             layer_->setEnabled(
@@ -486,15 +546,19 @@ void MainWindow::load_sequence(const QString &input) {
             timeline_end_->setText(QString::number(sequence_->frame_numbers.back()));
             timeline_current_->setText(QString("Frame: %1").arg(sequence_->frame_numbers.front()));
             const auto stem = derive_sequence_stem(pattern_text.toStdString());
-            output_->setText(QString::fromStdString(
-                path_to_utf8(sequence_->base_path / path_from_utf8(stem + ".mp4"))));
+            const auto auto_output = QString::fromStdString(
+                path_to_utf8(sequence_->base_path / path_from_utf8(stem + ".mp4")));
+            output_->setText(auto_output);
+            log_info("Auto-detected output: " + QFileInfo(auto_output).fileName().toStdString());
+            progress_label_->setText(
+                QString("Sequence detected: %1 frames").arg(sequence_->frame_numbers.size()));
             update_convert_gate();
             request_preview();
         });
     connect(worker, &FileInfoWorker::info_failed, this, [this, generation](const QString &error) {
         if (generation != sequence_generation_)
             return;
-        log_->appendPlainText("Sequence error: " + error);
+        log_error("Sequence error: " + error.toStdString());
         sequence_.reset();
         timeline_->setEnabled(false);
         timeline_widget_->hide();
@@ -551,7 +615,7 @@ void MainWindow::request_preview(bool scrubbing) {
     connect(worker, &PreviewWorker::preview_failed, this, [this, generation](const QString &error) {
         if (generation == preview_generation_) {
             preview_->set_message(error);
-            log_->appendPlainText("Preview error: " + error);
+            log_error("Preview error: " + error.toStdString());
         }
     });
     connect(worker, &QThread::finished, this, [this, worker] {
@@ -575,8 +639,9 @@ void MainWindow::update_output_actions() {
     const bool available = !path.isEmpty() && info.exists() && info.isFile();
     play_output_->setEnabled(available);
     open_output_->setEnabled(available);
-    play_output_->setVisible(output_actions_visible_);
-    open_output_->setVisible(output_actions_visible_);
+    const bool visible = !conversion_ && (output_actions_visible_ || available);
+    play_output_->setVisible(visible);
+    open_output_->setVisible(visible);
 }
 void MainWindow::open_output(bool folder) {
     const QFileInfo file(output_->text().trimmed());
@@ -670,27 +735,37 @@ void MainWindow::show_conversion_success(const QString &path) {
 void MainWindow::update_convert_gate() {
     const auto output_text = output_->text().trimmed();
     bool output_valid = false;
+    QString output_error;
     if (output_text.isEmpty()) {
-        output_->setStyleSheet({});
+        set_validation_state(output_, "");
         output_->setToolTip("");
     } else {
         const auto [valid, error] = validate_output_filename(output_text.toStdString());
         output_valid = valid;
+        output_error = QString::fromStdString(error);
         if (valid) {
-            output_->setStyleSheet(
-                "border: 1px solid #4CAF50; padding: 6px 10px; border-radius: 6px;");
+            set_validation_state(output_, "valid");
             output_->setToolTip("Output path looks valid.");
         } else {
-            output_->setStyleSheet(
-                "border: 1px solid #f44336; padding: 6px 10px; border-radius: 6px;");
-            output_->setToolTip(QString::fromStdString(error));
+            set_validation_state(output_, "invalid");
+            output_->setToolTip(output_error);
         }
     }
     if (conversion_) {
         convert_->setEnabled(!cancelling_);
         return;
     }
-    convert_->setEnabled(sequence_.has_value() && output_valid);
+    const bool ready = sequence_.has_value() && output_valid;
+    convert_->setEnabled(ready);
+    if (ready) {
+        convert_->setToolTip("Start conversion.");
+    } else if (!sequence_.has_value()) {
+        convert_->setToolTip("Select an input image sequence to enable Convert.");
+    } else if (output_text.isEmpty()) {
+        convert_->setToolTip("Enter a valid output path to enable Convert.");
+    } else {
+        convert_->setToolTip(output_error);
+    }
 }
 void MainWindow::cancel_conversion() {
     if (!conversion_ || cancelling_)
@@ -761,7 +836,7 @@ void MainWindow::start_conversion() {
         }
         config.validate();
         auto *worker = new ConversionWorker(std::move(config), ocio_path(), this);
-        log_->appendPlainText("Conversion started: " + output_->text());
+        log_info("Conversion started: " + output_->text().toStdString());
         cancelling_ = false;
         conversion_ = worker;
         output_actions_visible_ = false;
@@ -791,9 +866,8 @@ void MainWindow::start_conversion() {
                     progress_->setRange(0, 100);
                     progress_->setValue(100);
                     progress_label_->setText("Conversion complete");
-                    log_->appendPlainText("Conversion complete: " + path);
+                    log_info("Conversion complete: " + path.toStdString());
                     output_actions_visible_ = true;
-                    update_output_actions();
                     show_conversion_success(path);
                 });
         connect(worker, &ConversionWorker::conversion_failed, this,
@@ -804,8 +878,7 @@ void MainWindow::start_conversion() {
                     progress_->setRange(0, 100);
                     progress_->setValue(0);
                     progress_label_->setText("Conversion failed");
-                    log_->appendPlainText("Conversion failed: " + error);
-                    update_output_actions();
+                    log_error("Conversion failed: " + error.toStdString());
                     QMessageBox::warning(this, "Conversion failed", error);
                 });
         connect(worker, &ConversionWorker::conversion_cancelled, this, [this, worker] {
@@ -815,20 +888,20 @@ void MainWindow::start_conversion() {
             progress_->setRange(0, 100);
             progress_->setValue(0);
             progress_label_->setText("Conversion cancelled");
-            log_->appendPlainText("Conversion cancelled");
-            update_output_actions();
+            log_warn("Conversion cancelled");
         });
         connect(worker, &QThread::finished, this, [this, worker] {
             if (conversion_ == worker) {
                 conversion_ = nullptr;
                 cancelling_ = false;
                 set_convert_button_state(false);
+                update_output_actions();
             }
         });
         connect(worker, &QThread::finished, worker, &QObject::deleteLater);
         worker->start();
     } catch (const std::exception &error) {
-        log_->appendPlainText("Cannot convert: " + QString::fromUtf8(error.what()));
+        log_error(std::string("Cannot convert: ") + error.what());
         QMessageBox::warning(this, "Cannot convert", QString::fromUtf8(error.what()));
     }
 }
@@ -925,7 +998,7 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
         return;
     layout_mode_ = mode;
     preview_card_->show();
-    splitter_->setSizes(mode == 0   ? QList<int>{600, 400}
+    splitter_->setSizes(mode == 0   ? QList<int>{390, 390}
                         : mode == 1 ? QList<int>{760, 480}
                                     : QList<int>{880, 520});
     preview_splitter_->setSizes(mode == 0   ? QList<int>{420, 120}

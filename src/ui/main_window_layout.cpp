@@ -201,9 +201,15 @@ void MainWindow::build_ui() {
     progress_->setMinimum(0);
     progress_->setMaximum(100);
     progress_->setTextVisible(true);
-    progress_->setMinimumWidth(200);
-    progress_->setMaximumWidth(1040);
-    action_layout->addWidget(progress_);
+    progress_->setMinimumWidth(180);
+    progress_->setMaximumWidth(480);
+    progress_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    action_layout->addWidget(progress_, 1);
+
+    progress_label_ = new QLabel(tr("Ready"), action_panel);
+    progress_label_->setObjectName(QStringLiteral("ProgressStatusLabel"));
+    progress_label_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    action_layout->addWidget(progress_label_);
 
     action_layout->addStretch(1);
 
@@ -230,9 +236,6 @@ void MainWindow::build_ui() {
     convert_->setObjectName(QStringLiteral("PrimaryButton"));
     convert_->setIcon(make_ui_icon("convert"));
     action_layout->addWidget(convert_);
-
-    progress_label_ = new QLabel(tr("Ready"), action_panel);
-    progress_label_->setVisible(false);
 
     main_layout->addWidget(action_panel, 0);
 
@@ -261,7 +264,7 @@ void MainWindow::build_ui() {
         msg.exec();
     });
 
-    // Status bar (hidden to keep UI modern and clean)
+    // Status bar (hidden; status feedback is shown in ProgressStatusLabel and Logs)
     statusBar()->setVisible(false);
 }
 

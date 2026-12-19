@@ -83,7 +83,9 @@ QScrollArea *make_tab_scroll(QWidget *parent, QWidget *&container_out) {
     auto *scroll = new QScrollArea(parent);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     container_out = new QWidget(scroll);
+    container_out->setMinimumWidth(0);
     scroll->setWidget(container_out);
     return scroll;
 }
@@ -156,6 +158,7 @@ QWidget *MainWindow::build_inspector() {
 
     settings_tabs_ = new QTabWidget(panel);
     settings_tabs_->setObjectName(QStringLiteral("SettingsTabs"));
+    settings_tabs_->setUsesScrollButtons(false);
 
     const QColor icon_color = default_icon_color();
 
@@ -239,10 +242,10 @@ QWidget *MainWindow::build_inspector() {
         layout->setContentsMargins(6, 8, 6, 8);
 
         auto *grid_layout = new QGridLayout();
-        grid_layout->setSpacing(10);
-        grid_layout->setColumnStretch(1, 0);
-        grid_layout->setColumnStretch(2, 0);
-        grid_layout->setColumnStretch(3, 1);
+        grid_layout->setHorizontalSpacing(8);
+        grid_layout->setVerticalSpacing(10);
+        grid_layout->setColumnStretch(0, 0);
+        grid_layout->setColumnStretch(1, 1);
 
         auto *output_path_layout = new QHBoxLayout();
         output_path_layout->setSpacing(6);
@@ -259,52 +262,63 @@ QWidget *MainWindow::build_inspector() {
         browse_output_->setIcon(IconManager().icon(QStringLiteral("browse"), icon_color, 16));
         output_path_layout->addWidget(browse_output_);
         grid_layout->addWidget(new QLabel(tr("Output File:"), out_container), 0, 0);
-        grid_layout->addLayout(output_path_layout, 0, 1, 1, 3);
+        grid_layout->addLayout(output_path_layout, 0, 1);
+
+        auto *frame_range_cell = new QVBoxLayout();
+        frame_range_cell->setContentsMargins(0, 0, 0, 0);
+        frame_range_cell->setSpacing(4);
 
         auto *frame_range_layout = make_row_layout();
         start_ = make_spin(1, 999999, 1, QString(), QStringLiteral("start_frame_spin"), QString(),
                            out_container);
+        start_->setMinimumWidth(84);
         start_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         frame_range_layout->addWidget(new QLabel(tr("Start:"), out_container));
         frame_range_layout->addWidget(start_);
 
         end_ = make_spin(1, 999999, 1, QString(), QStringLiteral("end_frame_spin"), QString(),
                          out_container);
+        end_->setMinimumWidth(84);
         end_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         frame_range_layout->addWidget(new QLabel(tr("End:"), out_container));
         frame_range_layout->addWidget(end_);
+        frame_range_layout->addStretch(1);
+        frame_range_cell->addLayout(frame_range_layout);
 
         keep_range_ =
             make_check(tr("Keep source range"), true,
                        QStringLiteral("keep_source_frame_range_check"), QString(), out_container);
-        grid_layout->addWidget(new QLabel(tr("Frame Range:"), out_container), 1, 0);
-        grid_layout->addLayout(frame_range_layout, 1, 1, Qt::AlignLeft);
-        grid_layout->addWidget(keep_range_, 1, 2, Qt::AlignLeft);
-
-        auto *stretch_spacer = new QWidget(out_container);
-        stretch_spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-        grid_layout->addWidget(stretch_spacer, 1, 3, 3, 1);
+        frame_range_cell->addWidget(keep_range_);
+        grid_layout->addWidget(new QLabel(tr("Frame Range:"), out_container), 1, 0,
+                               Qt::AlignLeft | Qt::AlignTop);
+        grid_layout->addLayout(frame_range_cell, 1, 1);
 
         fps_ = new NoWheelDoubleSpinBox(out_container);
         fps_->setObjectName(QStringLiteral("fps_spin"));
+        fps_->setMinimumWidth(104);
         fps_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         fps_->setRange(0.01, 120.0);
         fps_->setDecimals(3);
         fps_->setValue(24.0);
         fps_->setSuffix(QStringLiteral(" fps"));
 
-        auto *fps_layout = make_row_layout();
-        fps_layout->addWidget(fps_);
-
         keep_fps_ = make_check(tr("Keep source FPS"), true, QStringLiteral("keep_source_fps_check"),
                                QString(), out_container);
+        auto *fps_layout = make_row_layout(10);
+        fps_layout->addWidget(fps_);
+        fps_layout->addWidget(keep_fps_);
+        fps_layout->addStretch(1);
         grid_layout->addWidget(new QLabel(tr("Frame Rate:"), out_container), 2, 0);
-        grid_layout->addLayout(fps_layout, 2, 1, Qt::AlignLeft);
-        grid_layout->addWidget(keep_fps_, 2, 2, Qt::AlignLeft);
+        grid_layout->addLayout(fps_layout, 2, 1);
+
+        auto *resolution_cell = new QVBoxLayout();
+        resolution_cell->setContentsMargins(0, 0, 0, 0);
+        resolution_cell->setSpacing(4);
 
         auto *resolution_layout = make_row_layout();
         width_ = make_spin(1, 7680, 1920, QStringLiteral(" px"), QStringLiteral("width_spin"),
                            QString(), out_container);
+        width_->setMinimumWidth(92);
         width_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         resolution_layout->addWidget(new QLabel(tr("W:"), out_container));
         resolution_layout->addWidget(width_);
@@ -322,16 +336,20 @@ QWidget *MainWindow::build_inspector() {
 
         height_ = make_spin(1, 4320, 1080, QStringLiteral(" px"), QStringLiteral("height_spin"),
                             QString(), out_container);
+        height_->setMinimumWidth(92);
         height_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         resolution_layout->addWidget(new QLabel(tr("H:"), out_container));
         resolution_layout->addWidget(height_);
+        resolution_layout->addStretch(1);
+        resolution_cell->addLayout(resolution_layout);
 
         keep_resolution_ =
             make_check(tr("Keep source resolution"), true, QStringLiteral("keep_resolution_check"),
                        QString(), out_container);
-        grid_layout->addWidget(new QLabel(tr("Resolution:"), out_container), 3, 0);
-        grid_layout->addLayout(resolution_layout, 3, 1, Qt::AlignLeft);
-        grid_layout->addWidget(keep_resolution_, 3, 2, Qt::AlignLeft);
+        resolution_cell->addWidget(keep_resolution_);
+        grid_layout->addWidget(new QLabel(tr("Resolution:"), out_container), 3, 0,
+                               Qt::AlignLeft | Qt::AlignTop);
+        grid_layout->addLayout(resolution_cell, 3, 1);
 
         layout->addLayout(grid_layout);
 
@@ -341,12 +359,16 @@ QWidget *MainWindow::build_inspector() {
 
         codec_ = new NoWheelComboBox(out_container);
         codec_->setObjectName(QStringLiteral("codec_combo"));
+        codec_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        codec_->setMinimumWidth(0);
         populate_codecs(codec_);
         codec_form->addRow(tr("Video Codec:"), codec_);
 
         auto *quality_layout = new QHBoxLayout();
+        quality_layout->setSpacing(8);
         quality_ = new NoWheelSlider(Qt::Horizontal, out_container);
         quality_->setObjectName(QStringLiteral("quality_slider"));
+        quality_->setMinimumWidth(80);
         quality_->setRange(0, 10);
         quality_->setValue(10);
         quality_->setTickPosition(QSlider::TicksBelow);
@@ -355,7 +377,7 @@ QWidget *MainWindow::build_inspector() {
 
         auto *quality_label = new QLabel(format_quality_label(10), out_container);
         quality_label->setObjectName(QStringLiteral("QualityLabel"));
-        quality_label->setFixedWidth(70);
+        quality_label->setMinimumWidth(68);
         connect(quality_, &QSlider::valueChanged, this, [quality_label](int value) {
             quality_label->setText(format_quality_label(value));
         });

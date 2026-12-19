@@ -1,9 +1,11 @@
+// clang-format off
+#include <fmt/format.h>
+// clang-format on
 #include "burnin.hpp"
 #include "font.hpp"
 #include <OpenImageIO/imagebufalgo.h>
 #include <algorithm>
 #include <array>
-#include <fmt/format.h>
 #include <stdexcept>
 
 namespace rk {

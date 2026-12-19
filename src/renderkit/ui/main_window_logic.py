@@ -49,6 +49,7 @@ from renderkit.ui.qt_compat import (
     QSize,
     QSystemTrayIcon,
     Qt,
+    QTimer,
     QUrl,
     qt_enum,
 )
@@ -250,22 +251,18 @@ class MainWindowLogicMixin:
         if not hasattr(self, "output_path_edit"):
             return
 
+        state = "" if is_valid is None else ("valid" if is_valid else "invalid")
+        self.output_path_edit.setProperty("validationState", state)
+        self.output_path_edit.style().unpolish(self.output_path_edit)
+        self.output_path_edit.style().polish(self.output_path_edit)
+        self.output_path_edit.update()
+
         if is_valid is None:
-            self.output_path_edit.setStyleSheet("")
             self.output_path_edit.setToolTip("")
-            return
-
-        if is_valid:
-            self.output_path_edit.setStyleSheet(
-                "border: 1px solid #4CAF50; padding: 6px 10px; border-radius: 6px;"
-            )
+        elif is_valid:
             self.output_path_edit.setToolTip(message or "Output path looks valid.")
-            return
-
-        self.output_path_edit.setStyleSheet(
-            "border: 1px solid #f44336; padding: 6px 10px; border-radius: 6px;"
-        )
-        self.output_path_edit.setToolTip(message)
+        else:
+            self.output_path_edit.setToolTip(message)
 
     def _set_input_validation_state(self, is_valid: Optional[bool], message: str) -> None:
         if not hasattr(self, "input_pattern_combo"):
@@ -341,6 +338,14 @@ class MainWindowLogicMixin:
 
         self._save_settings()
         self.statusBar().showMessage("Settings reset to defaults", 3000)
+        self.progress_label.setText("Settings reset to defaults")
+        logger.info("Settings reset to defaults.")
+        QTimer.singleShot(
+            3000,
+            lambda: self.progress_label.setText("Ready")
+            if self.progress_label.text() == "Settings reset to defaults"
+            else None,
+        )
 
     def _on_keep_resolution_toggled(self, checked: bool) -> None:
         """Handle keep resolution checkbox toggle."""
@@ -538,6 +543,8 @@ class MainWindowLogicMixin:
         output_path = self.output_path_edit.text().strip()
         if not output_path:
             self._set_output_actions_enabled(False)
+            if not (self.worker and self.worker.isRunning()):
+                self._set_output_actions_visible(self._conversion_finished_flag)
             return
 
         try:
@@ -546,6 +553,8 @@ class MainWindowLogicMixin:
         except (OSError, ValueError):
             enabled = False
         self._set_output_actions_enabled(enabled)
+        if not (self.worker and self.worker.isRunning()):
+            self._set_output_actions_visible(enabled or self._conversion_finished_flag)
 
     def _reset_timeline_state(self) -> None:
         controller = getattr(self, "timeline_controller", None)
