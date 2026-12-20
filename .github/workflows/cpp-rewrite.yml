@@ -36,6 +36,9 @@ jobs:
       VCPKG_DOWNLOADS: ${{ github.workspace }}/build/vcpkg-downloads
     steps:
       - uses: actions/checkout@v4
+      - name: Create vcpkg downloads directory
+        shell: bash
+        run: mkdir -p build/vcpkg-downloads
       - name: Cache vcpkg downloads
         uses: actions/cache@v4
         with:
