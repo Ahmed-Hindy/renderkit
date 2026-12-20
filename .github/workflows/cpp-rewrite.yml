@@ -1,8 +1,8 @@
-name: Native rewrite (experimental)
+name: Native C++ / Qt 6 CI
 
 on:
   push:
-    branches: [main, rewrite/cpp-qt]
+    branches: [main]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -33,8 +33,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       VCPKG_MAX_CONCURRENCY: 4
+      VCPKG_DOWNLOADS: ${{ github.workspace }}/build/vcpkg-downloads
     steps:
       - uses: actions/checkout@v4
+      - name: Create vcpkg downloads directory
+        shell: bash
+        run: mkdir -p build/vcpkg-downloads
+      - name: Cache vcpkg downloads
+        uses: actions/cache@v4
+        with:
+          path: build/vcpkg-downloads
+          key: ${{ runner.os }}-vcpkg-downloads-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          restore-keys: |
+            ${{ runner.os }}-vcpkg-downloads-
       - name: Cache Windows FFmpeg
         if: runner.os == 'Windows'
         id: ffmpeg-cache
